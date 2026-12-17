@@ -157,6 +157,8 @@ aside h2.mt { margin-top: 18px; }
 .work-actions a, .work-actions button { font-size: 11px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); text-decoration: none; background: var(--panel); cursor: pointer; }
 .work-actions a:hover, .work-actions button:hover { border-color: var(--accent); }
 .work-empty { color: var(--muted); padding: 26px; text-align: center; grid-column: 1 / -1; }
+.modal-foot { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.modal-foot button { font-size: 12px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel-2); color: var(--text); cursor: pointer; }
 #stage { border-left: 1px solid var(--line); background: var(--panel); padding: 12px; overflow: auto; min-width: 0; }
 #stage h3 { font-size: 13px; margin: 0 0 8px; color: var(--muted); font-weight: 600; }
 #stage video { width: 100%; border-radius: 6px; background: #000; display: block; margin-bottom: 8px; }

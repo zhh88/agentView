@@ -21,6 +21,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -111,13 +112,44 @@ def _failure(code: str, message: str, artifacts: dict[str, Any] | None = None) -
     }
 
 
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE_PROCESSES: dict[int, subprocess.Popen] = {}
+
+
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    try:
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                timeout=15,
+                capture_output=True,
+                creationflags=CREATE_NO_WINDOW,
+            )
+        else:
+            proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def cancel_active_processes() -> int:
+    """Terminate currently running UE child processes (best effort)."""
+    with _ACTIVE_LOCK:
+        processes = list(_ACTIVE_PROCESSES.values())
+    for proc in processes:
+        _kill_process_tree(proc)
+    return len(processes)
+
+
 def _launch_default(args: list[str], env: dict[str, str], cwd: Path, timeout: float) -> Any:
-    return subprocess.run(
+    proc = subprocess.Popen(
         args,
         env=env,
         cwd=str(cwd),
-        timeout=timeout,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -126,6 +158,22 @@ def _launch_default(args: list[str], env: dict[str, str], cwd: Path, timeout: fl
         # server's console group when it exits.
         creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
     )
+    with _ACTIVE_LOCK:
+        _ACTIVE_PROCESSES[proc.pid] = proc
+    try:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_process_tree(proc)
+            try:
+                stdout, stderr = proc.communicate(timeout=10)
+            except Exception:
+                stdout, stderr = "", ""
+            raise subprocess.TimeoutExpired(args, timeout, output=stdout, stderr=stderr)
+        return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
+    finally:
+        with _ACTIVE_LOCK:
+            _ACTIVE_PROCESSES.pop(proc.pid, None)
 
 
 def _png_info(path: Path) -> dict[str, Any] | None:

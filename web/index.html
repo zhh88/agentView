@@ -14,6 +14,7 @@
       <select id="project-select"></select>
       <button id="btn-project-new" title="新建空白项目">＋ 新建</button>
       <button id="btn-project-delete" title="删除当前项目及其历史视频">删除</button>
+      <button id="btn-project-reload" title="从服务端重新加载当前项目（未保存修改会丢失）">重载</button>
       <span id="project-id" class="proj-id"></span>
     </div>
     <div class="group buttons">
@@ -146,10 +147,11 @@
         <label class="chk"><input type="checkbox" id="mrq-check"> MRQ 离线渲染</label>
         <label class="chk" title="PIE 与 MRQ 都按该秒数录制">时长(秒) <input id="duration-input" type="number" step="0.5" value="4" style="width:50px"></label>
       </div>
-      <div class="form-row">
-        <button id="btn-workflow" class="primary">生成并运行</button>
-        <button id="btn-generate">仅生成场景</button>
-      </div>
+<div class="form-row">
+  <button id="btn-workflow" class="primary">生成并运行</button>
+  <button id="btn-generate">仅生成场景</button>
+</div>
+<button id="btn-cancel-job" class="hidden mt" title="终止当前 UE 任务（生成阶段将等待解析完成）">取消当前任务</button>
 
       <h2 class="mt">检查器</h2>
       <div id="inspector-body"></div>
@@ -163,6 +165,10 @@
         <button id="btn-gallery-close" class="icon-btn" title="关闭">×</button>
       </div>
       <div id="gallery-body" class="work-grid"></div>
+      <div class="modal-foot">
+        <button id="btn-cleanup">清理旧运行（保留最近 8 次）</button>
+        <span id="cleanup-info" class="muted"></span>
+      </div>
     </div>
   </div>
 

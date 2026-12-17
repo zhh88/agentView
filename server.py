@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import os
 import re
 import shutil
 import sys
@@ -22,6 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from agentviewer import __version__, works
+from agentviewer.env import load_dotenv
 from agentviewer.backends import ue_adapter
 from agentviewer.generator import GenerationError, generate_project, llm_status
 from agentviewer.ir import base_dir, empty_project
@@ -110,6 +112,44 @@ def project_path(project_id: str) -> Path:
     return PROJECTS_DIR / f"{project_id}.json"
 
 
+def stamp_project_version(project: dict) -> dict:
+    meta = project.setdefault("meta", {})
+    project_id = str(meta.get("id") or "")
+    previous = 0
+    if project_id and project_path(project_id).is_file():
+        try:
+            previous = int((json.loads(project_path(project_id).read_text(encoding="utf-8")).get("meta") or {}).get("version") or 0)
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            previous = 0
+    meta["version"] = previous + 1
+    meta["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    return project
+
+
+def cleanup_runs(keep: int = 8, project_id: str | None = None, export_root: Path | None = None) -> dict:
+    root = export_root or EXPORT_DIR
+    keep = max(1, int(keep))
+    deleted = 0
+    freed = 0
+    projects = [project_id] if project_id else [p.name for p in root.iterdir() if p.is_dir()] if root.is_dir() else []
+    for name in projects:
+        runs_dir = root / name / "runs"
+        if not runs_dir.is_dir():
+            continue
+        try:
+            runs = sorted((entry for entry in runs_dir.iterdir() if entry.is_dir()), key=lambda entry: entry.name, reverse=True)
+        except OSError:
+            continue
+        for run in runs[keep:]:
+            try:
+                freed += sum(file.stat().st_size for file in run.rglob("*") if file.is_file())
+                shutil.rmtree(run, ignore_errors=True)
+                deleted += 1
+            except OSError:
+                continue
+    return {"deleted": deleted, "freedBytes": freed}
+
+
 def list_projects() -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
     for path in sorted(PROJECTS_DIR.glob("*.json")):
@@ -149,7 +189,7 @@ def latest_report_for(project_id: str, require_video: bool = False) -> dict | No
     return None
 
 
-def execute_workflow(body: dict, phase_cb=None) -> dict:
+def execute_workflow(body: dict, phase_cb=None, cancel_cb=None) -> dict:
     description = str(body.get("description") or "").strip()
     if phase_cb:
         phase_cb("解析需求并生成场景（LLM/规则）")
@@ -162,12 +202,36 @@ def execute_workflow(body: dict, phase_cb=None) -> dict:
         generated.setdefault("lighting", {})["preset"] = str(body["lighting"])
     if isinstance(body.get("postprocess"), dict):
         generated["postprocess"] = {**(generated.get("postprocess") or {}), **body["postprocess"]}
+    generated["renderSettings"] = {
+        "quality": str(body.get("quality") or "high"),
+        "fps": int(body.get("fps") or 30),
+        "aspect": str(body.get("aspect") or "16:9"),
+        "lighting": (generated.get("lighting") or {}).get("preset") or "outdoor",
+        "watermark": str(body.get("watermark") or ""),
+        "audio": str(body.get("audio") or "none"),
+        "webm": bool(body.get("webm")),
+        "duration": float(body.get("duration") or 4.0),
+        "renderMode": str(body.get("renderMode") or "pie"),
+        "template": str(body.get("template") or "auto"),
+        "postprocess": generated.get("postprocess") or {},
+    }
+    stamp_project_version(generated)
     project_id = generated["meta"]["id"]
     project_path(project_id).write_text(
         json.dumps(generated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     registry = Registry.load()
     config = ue_adapter.UEConfig.from_env()
+    if cancel_cb and cancel_cb():
+        return {
+            "ok": True,
+            "project": generated,
+            "info": info,
+            "report": {
+                "ok": False,
+                "diagnostics": [{"severity": "warning", "code": "E_CANCELLED", "message": "task cancelled"}],
+            },
+        }
     if config is not None and config.available()[0]:
         if phase_cb:
             phase_cb(f"UE 模拟与录制（画质 {body.get('quality') or 'high'}，约 20–60 秒）")
@@ -191,7 +255,7 @@ def execute_workflow(body: dict, phase_cb=None) -> dict:
     return {"ok": True, "project": generated, "info": info, "report": report}
 
 
-def execute_run(body: dict) -> dict:
+def execute_run(body: dict, cancel_cb=None) -> dict:
     project = body.get("project")
     if not isinstance(project, dict):
         raise ValueError("body.project is required")
@@ -207,6 +271,14 @@ def execute_run(body: dict) -> dict:
     mode = body.get("mode") or "play"
     if str(body.get("renderMode") or "").lower() == "mrq":
         mode = "mrq"
+    if cancel_cb and cancel_cb():
+        return {
+            "ok": True,
+            "report": {
+                "ok": False,
+                "diagnostics": [{"severity": "warning", "code": "E_CANCELLED", "message": "task cancelled"}],
+            },
+        }
     registry = Registry.load()
     if backend == "ue":
         report = ue_adapter.run_scenario(
@@ -240,6 +312,7 @@ def start_job(kind: str, body: dict) -> dict:
         "finishedAt": None,
         "result": None,
         "error": None,
+        "cancelled": False,
     }
     with JOBS_LOCK:
         JOBS[job_id] = job
@@ -249,11 +322,15 @@ def start_job(kind: str, body: dict) -> dict:
     def worker() -> None:
         try:
             if kind == "workflow":
-                job["result"] = execute_workflow(body, phase_cb=lambda text: job.__setitem__("phase", text))
+                job["result"] = execute_workflow(
+                    body,
+                    phase_cb=lambda text: job.__setitem__("phase", text),
+                    cancel_cb=lambda: bool(job.get("cancelled")),
+                )
             else:
                 job["phase"] = "UE 模拟与录制（约 20–60 秒）" if (body.get("backend") or "ue") == "ue" else "运行中"
-                job["result"] = execute_run(body)
-            job["status"] = "done"
+                job["result"] = execute_run(body, cancel_cb=lambda: bool(job.get("cancelled")))
+            job["status"] = "cancelled" if job.get("cancelled") else "done"
         except GenerationError as exc:
             job["status"] = "error"
             job["error"] = str(exc)
@@ -262,6 +339,10 @@ def start_job(kind: str, body: dict) -> dict:
             job["error"] = f"{type(exc).__name__}: {exc}"
         finally:
             job["finishedAt"] = time.time()
+            try:
+                cleanup_runs(keep=int(os.environ.get("AGENTVIEWER_KEEP_RUNS") or 8))
+            except (OSError, TypeError, ValueError):
+                pass
 
     threading.Thread(target=worker, daemon=True).start()
     return job
@@ -385,6 +466,7 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, json.JSONDecodeError) as exc:
                 self._error(500, f"cannot read project: {exc}")
                 return
+            project.setdefault("meta", {}).setdefault("version", 0)
             self._json(200, {"ok": True, "project": project})
             return
         if path == "/api/example":
@@ -551,15 +633,52 @@ class Handler(BaseHTTPRequestHandler):
             self._error(400, "meta.id must match [A-Za-z0-9_-]{1,64}")
             return
         project.setdefault("meta", {})["id"] = meta_id
+        target = project_path(str(meta_id))
+        current_version = 0
+        if target.is_file():
+            try:
+                current_version = int(
+                    (json.loads(target.read_text(encoding="utf-8")).get("meta") or {}).get("version") or 0
+                )
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                current_version = 0
+        base_version = body.get("baseVersion")
+        if base_version is not None:
+            try:
+                base_int = int(base_version)
+            except (TypeError, ValueError):
+                base_int = None
+            if base_int is not None and base_int != current_version:
+                self._json(
+                    409,
+                    {
+                        "ok": False,
+                        "error": f"project changed on server (v{current_version} vs page v{base_int}); reload the project",
+                        "code": "E_PROJECT_CONFLICT",
+                        "version": current_version,
+                    },
+                )
+                return
         diagnostics = validate(project, Registry.load())
         errors = [d for d in diagnostics if d.get("severity") == "error"]
         if errors:
             self._json(400, {"ok": False, "error": "project has errors", "diagnostics": diagnostics})
             return
+        project["meta"]["version"] = current_version + 1
+        project["meta"]["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         project_path(str(meta_id)).write_text(
             json.dumps(project, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
-        self._json(200, {"ok": True, "id": meta_id, "diagnostics": diagnostics})
+        self._json(
+            200,
+            {
+                "ok": True,
+                "id": meta_id,
+                "version": project["meta"]["version"],
+                "updatedAt": project["meta"]["updatedAt"],
+                "diagnostics": diagnostics,
+            },
+        )
 
     def do_DELETE(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
@@ -632,6 +751,35 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(200, {"ok": True, "job": start_job(kind, body)})
             return
+        if parsed.path == "/api/job/cancel":
+            job_id = str(body.get("id") or "")
+            with JOBS_LOCK:
+                job = JOBS.get(job_id)
+                if not job:
+                    self._error(404, "job not found")
+                    return
+                if job.get("status") not in ("running", "cancelling"):
+                    self._error(400, "job is not running")
+                    return
+                job["cancelled"] = True
+                job["status"] = "cancelling"
+                job["phase"] = "正在取消…"
+            killed = ue_adapter.cancel_active_processes()
+            self._json(200, {"ok": True, "id": job_id, "killedProcesses": killed})
+            return
+        if parsed.path == "/api/cleanup":
+            try:
+                keep = int(body.get("keep") or os.environ.get("AGENTVIEWER_KEEP_RUNS") or 8)
+            except (TypeError, ValueError):
+                keep = 8
+            project_id = body.get("project") if isinstance(body.get("project"), str) else None
+            try:
+                result = cleanup_runs(keep=keep, project_id=project_id)
+            except OSError as exc:
+                self._error(500, f"cleanup failed: {exc}")
+                return
+            self._json(200, {"ok": True, "keep": keep, **result})
+            return
         if parsed.path in ("/api/generate", "/api/workflow"):
             if parsed.path == "/api/workflow":
                 try:
@@ -646,6 +794,7 @@ class Handler(BaseHTTPRequestHandler):
                     description, template=template if template not in (None, "", "auto") else None
                 )
                 generated.setdefault("meta", {})["generatorInfo"] = info
+                stamp_project_version(generated)
             except GenerationError as exc:
                 self._error(400, str(exc))
                 return
@@ -731,6 +880,7 @@ class AgentViewerServer(ThreadingHTTPServer):
 
 
 def main() -> int:
+    load_dotenv()
     parser = argparse.ArgumentParser(description="agentViewer local server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8777)

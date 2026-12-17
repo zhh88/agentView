@@ -114,6 +114,35 @@ python server.py --port 8777 --open
 
 无需安装任何 Python/JS 依赖：后端只用标准库，前端是原生 JS + SVG。
 
+### 环境检查与配置
+
+```powershell
+python tools/preflight.py            # 检查 Python / UE / ffmpeg / LLM / Pillow / 目录
+python tools/preflight.py --json
+python tools/preflight.py --require-ue --require-ffmpeg
+```
+
+- 环境变量：复制 `.env.example` 为 `.env`（已 gitignore）；`agentviewer/env.py` 会读取 `.env`，
+  但不会覆盖已存在的同名系统环境变量。
+- 常用变量：`AGENTVIEWER_UE_ENGINE`、`AGENTVIEWER_UE_PROJECT`、`AGENTVIEWER_UE_TIMEOUT`、
+  `AGENTVIEWER_FFMPEG`、`AGENTVIEWER_LLM_API_KEY`、`AGENTVIEWER_LLM_BASE_URL`、
+  `AGENTVIEWER_LLM_MODEL`、`AGENTVIEWER_OLLAMA_MODEL`、`AGENTVIEWER_KEEP_RUNS`。
+- CI：`.github/workflows/ci.yml` 在 windows-latest 跑 Python 单测、compileall、
+  `node --check web/app.js` 与 `python tools/preflight.py`（无 UE/ffmpeg 时只告警）。
+
+### 项目版本、任务取消与旧运行清理
+
+- 项目 `meta.version` / `meta.updatedAt` 每次保存/模板生成/LLM 生成递增；
+  页面顶栏显示 `ID: xxx · v3`。
+- 保存/应用修改会带 `baseVersion`；若服务端已被模板生成或另一页面更新，返回
+  `409 E_PROJECT_CONFLICT`，页面会提示重新加载，避免旧页面静默覆盖新模板 IR。
+  顶栏“重载”按钮可手动拉取服务端最新项目。
+- 运行参数（fps、画幅、灯光、水印、音频、WebM、MRQ、时长、后处理）写入
+  `project.renderSettings`，重新加载项目时恢复到界面。
+- 运行中可点“取消当前任务”：终止 UE 子进程树；生成阶段取消则跳过 UE 启动。
+- 旧运行目录默认每个项目保留最近 8 次（`AGENTVIEWER_KEEP_RUNS`），任务结束后自动清理；
+  作品库底部“清理旧运行”可手动触发并显示释放空间。已发布作品快照不受影响。
+
 ## 30 秒演示
 
 1. 左侧节点库点击任意节点，画布中央会出现该节点；拖动节点、从引脚拖出连线。
@@ -202,6 +231,7 @@ $env:AGENTVIEWER_UE_SMOKE="1"; python -m unittest tests.test_ue_smoke -v   # 可
 ## 文档
 
 - [架构总览](docs/ARCHITECTURE.md)
+- [当前状态与后续路线](docs/STATUS.md)
 - [IR 规范](docs/IR-SPEC.md)
 - [能力矩阵](docs/CAPABILITIES.md)
 - [适配器协议（产品级接口预留）](docs/ADAPTER-PROTOCOL.md)

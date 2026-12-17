@@ -36,6 +36,7 @@ const state = {
   lastInfo: null,
   frameTimer: null,
   works: [],
+  activeJobId: null,
 };
 
 const canvas = $("#canvas");
@@ -85,6 +86,7 @@ async function api(method, path, body) {
   if (!response.ok || data.ok === false) {
     const error = new Error(data.error || `HTTP ${response.status}`);
     error.payload = data;
+    error.status = response.status;
     throw error;
   }
   return data;
@@ -582,15 +584,52 @@ async function showLatestVideoWithFallback(projectId, report) {
 async function waitForJob(kind, payload, onProgress) {
   const started = await api("POST", "/api/jobs", { kind, ...payload });
   const jobId = started.job.id;
+  state.activeJobId = jobId;
+  const cancelButton = $("#btn-cancel-job");
+  if (cancelButton) cancelButton.classList.remove("hidden");
   const startedAt = Date.now();
-  for (;;) {
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    const data = await api("GET", `/api/job?id=${encodeURIComponent(jobId)}`);
-    const job = data.job;
-    if (onProgress) onProgress(job, Math.round((Date.now() - startedAt) / 1000));
-    if (job.status === "done") return job.result;
-    if (job.status === "error") throw new Error(job.error || "任务失败");
+  try {
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const data = await api("GET", `/api/job?id=${encodeURIComponent(jobId)}`);
+      const job = data.job;
+      if (onProgress) onProgress(job, Math.round((Date.now() - startedAt) / 1000));
+      if (job.status === "done") return job.result;
+      if (job.status === "cancelled") {
+        const error = new Error("任务已取消");
+        error.cancelled = true;
+        throw error;
+      }
+      if (job.status === "error") throw new Error(job.error || "任务失败");
+    }
+  } finally {
+    state.activeJobId = null;
+    if (cancelButton) cancelButton.classList.add("hidden");
   }
+}
+
+async function cancelActiveJob() {
+  const jobId = state.activeJobId;
+  if (!jobId) {
+    setStatus("当前没有运行中的任务", "ok");
+    return;
+  }
+  try {
+    const data = await api("POST", "/api/job/cancel", { id: jobId });
+    setStatus(`正在取消任务（已终止 ${data.killedProcesses || 0} 个 UE 进程）…`);
+  } catch (error) {
+    setStatus(`取消失败：${error.message}`, "err");
+  }
+}
+
+async function handleProjectConflict(error, projectId) {
+  if (!(error.payload && error.payload.code === "E_PROJECT_CONFLICT")) return false;
+  const reload = window.confirm(
+    "项目已在服务端更新（可能由模板生成、其他页面或历史操作导致）。\n加载最新版本会丢弃当前页面尚未保存的修改，是否重新加载？"
+  );
+  if (reload) await loadProject(projectId);
+  else setStatus("服务端版本已变化：请先“重载”项目，或确认要覆盖时再保存", "err");
+  return true;
 }
 
 function fmtNum(value, digits = 1) {
@@ -663,7 +702,12 @@ async function applySceneChanges() {
     state.project.lighting = state.project.lighting || {};
     state.project.lighting.preset = opts.lighting;
     state.project.postprocess = { ...(state.project.postprocess || {}), ...opts.postprocess };
-    await api("PUT", `/api/project?id=${encodeURIComponent(projectId)}`, { project: state.project });
+    state.project.renderSettings = { ...(state.project.renderSettings || {}), ...opts };
+    const saved = await api("PUT", `/api/project?id=${encodeURIComponent(projectId)}`, {
+      project: state.project,
+      baseVersion: state.project.meta?.version ?? 0,
+    });
+    state.project.meta.version = saved.version ?? state.project.meta?.version ?? 0;
     const quality = $("#quality-select").value;
     const data = await waitForJob(
       "run",
@@ -685,7 +729,13 @@ async function applySceneChanges() {
     await refreshProjects();
     $("#project-select").value = projectId;
   } catch (error) {
-    setStatus(`重新生成失败：${error.message}`, "err");
+    if (error.cancelled) {
+      setStatus("任务已取消，保留当前结果", "ok");
+    } else if (await handleProjectConflict(error, projectId)) {
+      return;
+    } else {
+      setStatus(`重新生成失败：${error.message}`, "err");
+    }
   } finally {
     button.disabled = false;
   }
@@ -925,8 +975,35 @@ function setProject(project, keepResult = false) {
   if ($("#bloom-input")) $("#bloom-input").value = Number(pp.bloom || 0);
   if ($("#dof-check")) $("#dof-check").checked = !!pp.dof;
   if ($("#dof-focus-input")) $("#dof-focus-input").value = Number(pp.focalDistance || 600);
+  const rs = state.project.renderSettings || {};
+  const setControl = (selector, value) => {
+    const element = $(selector);
+    if (!element || value === undefined || value === null) return;
+    if (element.tagName === "SELECT" && ![...element.options].some((option) => option.value === String(value))) return;
+    element.value = String(value);
+  };
+  if (rs.fps !== undefined) setControl("#fps-select", rs.fps);
+  if (rs.aspect !== undefined) setControl("#aspect-select", rs.aspect);
+  if (rs.lighting !== undefined) setControl("#lighting-select", rs.lighting);
+  if (rs.watermark !== undefined) setControl("#watermark-input", rs.watermark);
+  if (rs.audio !== undefined) setControl("#audio-select", rs.audio);
+  if (rs.webm !== undefined && $("#webm-check")) $("#webm-check").checked = !!rs.webm;
+  if (rs.renderMode !== undefined && $("#mrq-check")) $("#mrq-check").checked = String(rs.renderMode).toLowerCase() === "mrq";
+  if (rs.duration !== undefined && rs.duration !== null && rs.duration !== "") setControl("#duration-input", rs.duration);
+  else if (state.project.meta?.duration !== undefined && state.project.meta?.duration !== null) setControl("#duration-input", state.project.meta.duration);
+  const templateValue = rs.template || state.project.meta?.template;
+  if (templateValue) setControl("#template-select", templateValue);
+  if (rs.postprocess) {
+    if ($("#bloom-input")) $("#bloom-input").value = Number(rs.postprocess.bloom || 0);
+    if ($("#dof-check")) $("#dof-check").checked = !!rs.postprocess.dof;
+    if ($("#dof-focus-input")) $("#dof-focus-input").value = Number(rs.postprocess.focalDistance || 600);
+  }
   const idEl = $("#project-id");
-  if (idEl) idEl.textContent = state.project.meta?.id ? `ID: ${state.project.meta.id}` : "";
+  if (idEl) {
+    idEl.textContent = state.project.meta?.id
+      ? `ID: ${state.project.meta.id} · v${state.project.meta.version ?? 0}`
+      : "";
+  }
   renderAll();
   if (!keepResult) renderResult(null);
   markClean();
@@ -967,14 +1044,43 @@ async function saveProject() {
     setStatus("项目 ID 只能包含字母、数字、下划线和短横线", "err");
     return;
   }
+  const opts = renderOptions();
+  state.project.renderSettings = { ...(state.project.renderSettings || {}), ...opts };
   try {
-    await api("PUT", `/api/project?id=${encodeURIComponent(meta.id)}`, { project: state.project });
+    const saved = await api("PUT", `/api/project?id=${encodeURIComponent(meta.id)}`, {
+      project: state.project,
+      baseVersion: meta.version ?? 0,
+    });
+    meta.version = saved.version ?? meta.version ?? 0;
+    meta.updatedAt = saved.updatedAt || meta.updatedAt;
     markClean();
     await refreshProjects();
     $("#project-select").value = meta.id;
+    const idEl = $("#project-id");
+    if (idEl) idEl.textContent = `ID: ${meta.id} · v${meta.version}`;
     setStatus(`已保存 ${meta.id}`, "ok");
   } catch (error) {
+    if (await handleProjectConflict(error, meta.id)) return;
     setStatus(`保存失败：${error.message}`, "err");
+  }
+}
+
+async function reloadCurrentProject() {
+  if (!state.project) return;
+  const projectId = state.project.meta.id;
+  if (!window.confirm("从服务端重新加载当前项目？当前页面未保存的修改将丢失。")) return;
+  await loadProject(projectId);
+}
+
+async function cleanupOldRuns() {
+  try {
+    const data = await api("POST", "/api/cleanup", { keep: 8 });
+    const mb = (Number(data.freedBytes || 0) / (1024 * 1024)).toFixed(1);
+    const label = $("#cleanup-info");
+    if (label) label.textContent = `已清理 ${data.deleted} 个旧运行，释放 ${mb} MB`;
+    setStatus(`已清理 ${data.deleted} 个旧运行，释放 ${mb} MB`, "ok");
+  } catch (error) {
+    setStatus(`清理失败：${error.message}`, "err");
   }
 }
 
@@ -1171,7 +1277,7 @@ async function runWorkflow() {
     await refreshProjects();
     $("#project-select").value = data.project.meta.id;
   } catch (error) {
-    setStatus(`工作流失败：${error.message}`, "err");
+    setStatus(error.cancelled ? "任务已取消" : `工作流失败：${error.message}`, error.cancelled ? "ok" : "err");
   } finally {
     button.disabled = false;
   }
@@ -1589,6 +1695,9 @@ $("#btn-add-light").addEventListener("click", addSceneLight);
 $("#btn-gallery").addEventListener("click", openGallery);
 $("#btn-gallery-close").addEventListener("click", closeGallery);
 $("#btn-publish").addEventListener("click", publishWork);
+$("#btn-project-reload").addEventListener("click", reloadCurrentProject);
+$("#btn-cancel-job").addEventListener("click", cancelActiveJob);
+$("#btn-cleanup").addEventListener("click", cleanupOldRuns);
 $("#gallery-modal").addEventListener("click", (event) => {
   if (event.target.id === "gallery-modal") closeGallery();
 });
