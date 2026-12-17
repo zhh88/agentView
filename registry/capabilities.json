@@ -1,0 +1,68 @@
+{
+  "format": "agentviewer.capabilities",
+  "version": 1,
+  "backends": {
+    "mock": {
+      "title": "Deterministic Mock Backend",
+      "status": "implemented",
+      "supports": {
+        "scene.spawn_prim": "full",
+        "scene.set_transform": "full",
+        "flow.print": "full",
+        "flow.branch": "full",
+        "math.add": "full",
+        "math.subtract": "full",
+        "math.multiply": "full",
+        "math.divide": "full",
+        "compare.greater": "full",
+        "var.get": "full",
+        "var.set": "full",
+        "event.begin_play": "full",
+        "event.tick": "full",
+        "scene.object": "full",
+        "action.verb": "full",
+        "scene.camera": "full",
+        "assert.motion": "full",
+        "assert.artifact": "full"
+      },
+      "notes": "In-process interpreter used for CI and agent feedback loops. No rendering."
+    },
+    "ue": {
+      "title": "Unreal Engine 5 Adapter",
+      "status": "phase2-headless",
+      "supports": {
+        "scene.spawn_prim": "full",
+        "scene.set_transform": "full",
+        "flow.print": "full",
+        "flow.branch": "full",
+        "math.add": "full",
+        "math.subtract": "full",
+        "math.multiply": "full",
+        "math.divide": "full",
+        "compare.greater": "full",
+        "var.get": "full",
+        "var.set": "full",
+        "event.begin_play": "full",
+        "event.tick": "full",
+        "scene.object": "full",
+        "action.verb": "full",
+        "scene.camera": "full",
+        "assert.motion": "full",
+        "assert.artifact": "full"
+      },
+      "notes": "Headless bridge spawns scene prims and executes the graph IR inside UnrealEditor-Cmd (-nullrhi), returning the same report schema as mock. Verified end to end on UE 5.4.4. Screenshot capture is best-effort because -nullrhi has no rendering."
+    },
+    "web": {
+      "title": "Web / WebXR Viewer",
+      "status": "reserved",
+      "supports": {},
+      "notes": "Reserved for phase 3; capability matrix stays empty until the adapter exists."
+    },
+    "isaac": {
+      "title": "NVIDIA Isaac Sim Adapter",
+      "status": "reserved",
+      "supports": {},
+      "notes": "Reserved for phase 2; USD scene bridging first, physics ops second."
+    }
+  }
+}

@@ -1,0 +1,621 @@
+{
+  "format": "agentviewer.project",
+  "version": 1,
+  "meta": {
+    "id": "demo-showcase",
+    "name": "Visual Showcase",
+    "description": "Ground, sphere, cube and light; the graph spawns the sphere, moves it, and a rendered screenshot is asserted.",
+    "createdBy": "agent"
+  },
+  "scene": {
+    "format": "agentviewer.scene",
+    "version": 1,
+    "upAxis": "Z",
+    "prims": [
+      {
+        "id": "p-ground",
+        "name": "Ground",
+        "kind": "mesh",
+        "source": "engine:/Engine/BasicShapes/Plane",
+        "transform": {
+          "location": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            12,
+            12,
+            1
+          ]
+        }
+      },
+      {
+        "id": "p-sphere",
+        "name": "Sphere",
+        "kind": "mesh",
+        "source": "engine:/Engine/BasicShapes/Sphere",
+        "transform": {
+          "location": [
+            0,
+            0,
+            160
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            2,
+            2,
+            2
+          ]
+        },
+        "physics": {
+          "body": "dynamic",
+          "mass": 1.0
+        }
+      },
+      {
+        "id": "p-cube",
+        "name": "Cube",
+        "kind": "mesh",
+        "source": "engine:/Engine/BasicShapes/Cube",
+        "transform": {
+          "location": [
+            320,
+            60,
+            60
+          ],
+          "rotation": [
+            0,
+            20,
+            0
+          ],
+          "scale": [
+            1.2,
+            1.2,
+            1.2
+          ]
+        }
+      },
+      {
+        "id": "p-key",
+        "name": "KeyLight",
+        "kind": "light",
+        "transform": {
+          "location": [
+            300,
+            -300,
+            700
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    ]
+  },
+  "graphs": [
+    {
+      "id": "graph-main",
+      "name": "场景生成",
+      "variables": [],
+      "nodes": [
+        {
+          "id": "n-start",
+          "type": "event.begin_play",
+          "pos": {
+            "x": 40,
+            "y": 140
+          },
+          "args": {}
+        },
+        {
+          "id": "n-spawn",
+          "type": "scene.spawn_prim",
+          "pos": {
+            "x": 250,
+            "y": 140
+          },
+          "args": {
+            "prim": "Sphere"
+          }
+        },
+        {
+          "id": "n-act1",
+          "type": "action.verb",
+          "pos": {
+            "x": 470,
+            "y": 140
+          },
+          "args": {
+            "verb": "rigidbody.drop",
+            "label": "重力下落",
+            "description": "球从高处下落到斜面",
+            "prim": "Sphere",
+            "other": "Cube",
+            "ir": "prim=Sphere · physics.body=dynamic"
+          }
+        },
+        {
+          "id": "n-act2",
+          "type": "action.verb",
+          "pos": {
+            "x": 710,
+            "y": 140
+          },
+          "args": {
+            "verb": "rigidbody.roll",
+            "label": "斜面滚动",
+            "description": "沿斜面滚动",
+            "prim": "Sphere",
+            "other": "Cube",
+            "ir": "prim=Cube · rotation.roll=0.0 · scale.y=1.2"
+          }
+        },
+        {
+          "id": "n-act3",
+          "type": "action.verb",
+          "pos": {
+            "x": 950,
+            "y": 140
+          },
+          "args": {
+            "verb": "contact.ground",
+            "label": "落到地面",
+            "description": "滚落到地面",
+            "prim": "Sphere",
+            "other": "Ground",
+            "ir": "prim=Ground · contact=dynamic ball on ground"
+          }
+        },
+        {
+          "id": "n-act4",
+          "type": "action.verb",
+          "pos": {
+            "x": 1190,
+            "y": 140
+          },
+          "args": {
+            "verb": "assert.motion",
+            "label": "运动校验与录制",
+            "description": "录制 30fps 过程并验证球体滚动",
+            "prim": "Sphere",
+            "other": "",
+            "ir": "test=t1 · assert_motion=True"
+          }
+        },
+        {
+          "id": "n-assert-artifact",
+          "type": "assert.artifact",
+          "pos": {
+            "x": 1430,
+            "y": 140
+          },
+          "args": {
+            "name": "screenshot"
+          }
+        },
+        {
+          "id": "obj-1",
+          "type": "scene.object",
+          "pos": {
+            "x": 260,
+            "y": 400
+          },
+          "args": {
+            "prim": "Ground",
+            "role": "地面"
+          }
+        },
+        {
+          "id": "obj-2",
+          "type": "scene.object",
+          "pos": {
+            "x": 510,
+            "y": 400
+          },
+          "args": {
+            "prim": "Sphere",
+            "role": "球体"
+          }
+        },
+        {
+          "id": "obj-3",
+          "type": "scene.object",
+          "pos": {
+            "x": 760,
+            "y": 400
+          },
+          "args": {
+            "prim": "Cube",
+            "role": "物体"
+          }
+        },
+        {
+          "id": "obj-4",
+          "type": "scene.object",
+          "pos": {
+            "x": 1010,
+            "y": 400
+          },
+          "args": {
+            "prim": "KeyLight",
+            "role": "灯光"
+          }
+        },
+        {
+          "id": "n-camera",
+          "type": "scene.camera",
+          "pos": {
+            "x": 40,
+            "y": 380
+          },
+          "args": {
+            "mode": "follow",
+            "target": "Sphere",
+            "fov": 60,
+            "offsetX": 0,
+            "offsetY": 0,
+            "offsetZ": 0
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "e-exec1",
+          "from": {
+            "node": "n-start",
+            "pin": "exec"
+          },
+          "to": {
+            "node": "n-spawn",
+            "pin": "exec"
+          }
+        },
+        {
+          "id": "e-exec2",
+          "from": {
+            "node": "n-spawn",
+            "pin": "exec"
+          },
+          "to": {
+            "node": "n-act1",
+            "pin": "exec"
+          }
+        },
+        {
+          "id": "e-exec3",
+          "from": {
+            "node": "n-act1",
+            "pin": "exec"
+          },
+          "to": {
+            "node": "n-act2",
+            "pin": "exec"
+          }
+        },
+        {
+          "id": "e-exec4",
+          "from": {
+            "node": "n-act2",
+            "pin": "exec"
+          },
+          "to": {
+            "node": "n-act3",
+            "pin": "exec"
+          }
+        },
+        {
+          "id": "e-exec5",
+          "from": {
+            "node": "n-act3",
+            "pin": "exec"
+          },
+          "to": {
+            "node": "n-act4",
+            "pin": "exec"
+          }
+        },
+        {
+          "id": "e-exec6",
+          "from": {
+            "node": "n-act4",
+            "pin": "exec"
+          },
+          "to": {
+            "node": "n-assert-artifact",
+            "pin": "exec"
+          }
+        },
+        {
+          "id": "e-data1",
+          "from": {
+            "node": "obj-2",
+            "pin": "prim"
+          },
+          "to": {
+            "node": "n-act1",
+            "pin": "prim"
+          }
+        },
+        {
+          "id": "e-data2",
+          "from": {
+            "node": "obj-3",
+            "pin": "prim"
+          },
+          "to": {
+            "node": "n-act1",
+            "pin": "other"
+          }
+        },
+        {
+          "id": "e-data3",
+          "from": {
+            "node": "obj-2",
+            "pin": "prim"
+          },
+          "to": {
+            "node": "n-act2",
+            "pin": "prim"
+          }
+        },
+        {
+          "id": "e-data4",
+          "from": {
+            "node": "obj-3",
+            "pin": "prim"
+          },
+          "to": {
+            "node": "n-act2",
+            "pin": "other"
+          }
+        },
+        {
+          "id": "e-data5",
+          "from": {
+            "node": "obj-2",
+            "pin": "prim"
+          },
+          "to": {
+            "node": "n-act3",
+            "pin": "prim"
+          }
+        },
+        {
+          "id": "e-data6",
+          "from": {
+            "node": "obj-1",
+            "pin": "prim"
+          },
+          "to": {
+            "node": "n-act3",
+            "pin": "other"
+          }
+        },
+        {
+          "id": "e-data7",
+          "from": {
+            "node": "obj-2",
+            "pin": "prim"
+          },
+          "to": {
+            "node": "n-act4",
+            "pin": "prim"
+          }
+        }
+      ]
+    }
+  ],
+  "tests": [
+    {
+      "id": "t-showcase",
+      "name": "Scene and screenshot",
+      "steps": [
+        {
+          "kind": "assert_scene",
+          "op": "contains",
+          "value": "Sphere"
+        },
+        {
+          "kind": "assert_trace",
+          "op": "contains",
+          "value": "showcase ready"
+        },
+        {
+          "kind": "assert_artifact",
+          "name": "screenshot"
+        },
+        {
+          "kind": "assert_visual",
+          "name": "screenshot",
+          "baseline": "showcase",
+          "tolerance": 0.02
+        }
+      ]
+    }
+  ],
+  "flow": {
+    "format": "agentviewer.flow",
+    "version": 1,
+    "stages": [
+      {
+        "id": "drop",
+        "title": "重力下落",
+        "description": "球从高处下落到斜面",
+        "verb": "rigidbody.drop",
+        "targets": [
+          "Sphere",
+          "Cube"
+        ],
+        "parameters": [
+          {
+            "label": "起始高度 Z",
+            "value": 160.0,
+            "unit": "cm",
+            "ref": {
+              "scope": "scene",
+              "prim": "p-sphere",
+              "field": "location",
+              "axis": 2
+            }
+          },
+          {
+            "label": "球体半径",
+            "value": 100.0,
+            "unit": "cm",
+            "ref": {
+              "scope": "scene",
+              "prim": "p-sphere",
+              "field": "scale",
+              "axis": 0,
+              "factor": 50.0
+            }
+          },
+          {
+            "label": "重力加速度 Z",
+            "value": -980,
+            "unit": "cm/s²",
+            "editable": false
+          }
+        ],
+        "ir": {
+          "prim": "Sphere",
+          "physics.body": "dynamic"
+        }
+      },
+      {
+        "id": "roll",
+        "title": "斜面滚动",
+        "description": "沿斜面滚动",
+        "verb": "rigidbody.roll",
+        "targets": [
+          "Sphere",
+          "Cube"
+        ],
+        "parameters": [
+          {
+            "label": "倾斜角",
+            "value": 0.0,
+            "unit": "°",
+            "ref": {
+              "scope": "scene",
+              "prim": "p-cube",
+              "field": "rotation",
+              "axis": 2
+            }
+          },
+          {
+            "label": "斜坡长度",
+            "value": 120.0,
+            "unit": "cm",
+            "ref": {
+              "scope": "scene",
+              "prim": "p-cube",
+              "field": "scale",
+              "axis": 1,
+              "factor": 100.0
+            }
+          },
+          {
+            "label": "斜坡宽度",
+            "value": 120.0,
+            "unit": "cm",
+            "ref": {
+              "scope": "scene",
+              "prim": "p-cube",
+              "field": "scale",
+              "axis": 0,
+              "factor": 100.0
+            }
+          }
+        ],
+        "ir": {
+          "prim": "Cube",
+          "rotation.roll": 0.0,
+          "scale.y": 1.2
+        }
+      },
+      {
+        "id": "land",
+        "title": "落到地面",
+        "description": "滚落到地面",
+        "verb": "contact.ground",
+        "targets": [
+          "Sphere",
+          "Ground"
+        ],
+        "parameters": [
+          {
+            "label": "地面高度 Z",
+            "value": 0.0,
+            "unit": "cm",
+            "ref": {
+              "scope": "scene",
+              "prim": "p-ground",
+              "field": "location",
+              "axis": 2
+            }
+          },
+          {
+            "label": "落地判定 Z",
+            "value": 105.0,
+            "unit": "cm",
+            "editable": false
+          }
+        ],
+        "ir": {
+          "prim": "Ground",
+          "contact": "dynamic ball on ground"
+        }
+      },
+      {
+        "id": "verify",
+        "title": "运动校验与录制",
+        "description": "录制 30fps 过程并验证球体滚动",
+        "verb": "assert.motion",
+        "targets": [
+          "Sphere"
+        ],
+        "parameters": [
+          {
+            "label": "最小位移",
+            "value": 50,
+            "unit": "units",
+            "ref": null
+          },
+          {
+            "label": "录制帧率",
+            "value": 30,
+            "unit": "fps",
+            "editable": false
+          }
+        ],
+        "ir": {
+          "test": "t1",
+          "assert_motion": true
+        }
+      }
+    ]
+  },
+  "camera": {
+    "mode": "follow",
+    "target": "Sphere",
+    "fov": 60
+  }
+}

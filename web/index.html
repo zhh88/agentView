@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>agentViewer — 描述生成 UE 场景视频</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand">agentViewer</div>
+    <div class="group">
+      <label class="lbl">项目</label>
+      <select id="project-select"></select>
+      <button id="btn-project-new" title="新建空白项目">＋ 新建</button>
+      <button id="btn-project-delete" title="删除当前项目及其历史视频">删除</button>
+      <span id="project-id" class="proj-id"></span>
+    </div>
+    <div class="group buttons">
+      <button id="btn-save" title="保存 (Ctrl+S)">保存</button>
+      <button id="btn-export">导出 UE</button>
+      <button id="btn-export-usd">导出 USD</button>
+      <button id="btn-gallery">作品库</button>
+    </div>
+    <span id="status" class="status"></span>
+  </header>
+
+  <main>
+    <aside id="palette">
+      <h2>节点库</h2>
+      <p class="hint">点击添加到画布中心</p>
+      <div id="palette-list"></div>
+      <h2 class="mt">能力矩阵</h2>
+      <div id="capability-list" class="cap-list"></div>
+    </aside>
+
+    <section id="canvas-wrap">
+      <div id="center">
+        <div id="canvas" tabindex="0">
+          <div id="world">
+            <svg id="edges" xmlns="http://www.w3.org/2000/svg"></svg>
+            <div id="nodes"></div>
+          </div>
+          <div class="hint canvas-hint">
+            空白处拖拽平移 · 滚轮缩放 · 从引脚拖出连线 · Del 删除选中
+          </div>
+        </div>
+      </div>
+      <aside id="stage">
+        <h3>视频预览</h3>
+        <div id="stage-error" class="stage-error"></div>
+        <div id="stage-body"><div class="muted">生成后在此播放</div></div>
+        <h3 class="mt">场景属性（IR，可修改）</h3>
+        <div class="form-row">
+          <select id="add-shape-select">
+            <option value="Sphere">球体 Sphere</option>
+            <option value="Cube">方块 Cube</option>
+            <option value="Cylinder">圆柱 Cylinder</option>
+            <option value="Cone">圆锥 Cone</option>
+            <option value="Plane">平面 Plane</option>
+          </select>
+          <label class="chk"><input type="checkbox" id="add-dynamic-check" checked> 动态</label>
+          <button id="btn-add-prim">＋ 物体</button>
+        </div>
+        <div class="form-row">
+          <select id="light-type-select">
+            <option value="point">点光源 Point</option>
+            <option value="spot">聚光灯 Spot</option>
+            <option value="directional">方向光 Directional</option>
+          </select>
+          <button id="btn-add-light">＋ 灯光</button>
+          <span class="hint">添加后点“应用修改并重新生成”</span>
+        </div>
+        <div id="scene-editor"><div class="muted">暂无场景对象</div></div>
+        <div class="form-row">
+          <button id="btn-apply-scene" class="primary">应用修改并重新生成</button>
+          <button id="btn-refresh-result">刷新结果</button>
+          <button id="btn-publish">发布作品</button>
+        </div>
+      </aside>
+    </section>
+
+    <aside id="side">
+      <h2>需求描述（中文）</h2>
+      <textarea id="requirement" rows="5"
+        placeholder="例如：一个球下落到斜面，然后在斜面上滚动，最后滚到地面。"></textarea>
+      <div class="form-row">
+        <label class="lbl" for="template-select">模板</label>
+        <select id="template-select">
+          <option value="auto">按描述自动</option>
+          <option value="domino">多米诺骨牌</option>
+          <option value="stack">碰撞堆叠</option>
+          <option value="track">轨道滑球</option>
+          <option value="pendulum">摆锤</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <label class="lbl" for="quality-select">画质</label>
+        <select id="quality-select">
+          <option value="high">high（1280×720）</option>
+          <option value="balanced">balanced（960×540）</option>
+          <option value="draft">draft（640×360 快速）</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <label class="lbl" for="fps-select">帧率</label>
+        <select id="fps-select">
+          <option value="30">30 fps</option>
+          <option value="60">60 fps（固定步长，较慢）</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <label class="lbl" for="aspect-select">画幅</label>
+        <select id="aspect-select">
+          <option value="16:9">16:9 横屏</option>
+          <option value="9:16">9:16 竖屏</option>
+        </select>
+        <label class="lbl" for="lighting-select">灯光</label>
+        <select id="lighting-select">
+          <option value="outdoor">outdoor</option>
+          <option value="studio">studio</option>
+          <option value="sunset">sunset</option>
+          <option value="night">night</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <label class="lbl" for="watermark-input">水印</label>
+        <input id="watermark-input" type="text" placeholder="可选，如 agentViewer">
+      </div>
+      <div class="form-row">
+        <label class="lbl" for="audio-select">音频</label>
+        <select id="audio-select">
+          <option value="none">无</option>
+          <option value="tone">合成环境音</option>
+          <option value="ue">UE 音效（环境+撞击）</option>
+        </select>
+        <label class="chk"><input type="checkbox" id="webm-check"> 输出 WebM</label>
+      </div>
+      <div class="form-row">
+        <label class="lbl">后处理</label>
+        <label class="chk">Bloom <input id="bloom-input" type="number" step="0.1" value="0" style="width:50px"></label>
+        <label class="chk"><input type="checkbox" id="dof-check"> DOF</label>
+        <label class="chk">焦距 <input id="dof-focus-input" type="number" step="50" value="600" style="width:58px"></label>
+      </div>
+      <div class="form-row">
+        <label class="chk"><input type="checkbox" id="mrq-check"> MRQ 离线渲染</label>
+        <label class="chk" title="PIE 与 MRQ 都按该秒数录制">时长(秒) <input id="duration-input" type="number" step="0.5" value="4" style="width:50px"></label>
+      </div>
+      <div class="form-row">
+        <button id="btn-workflow" class="primary">生成并运行</button>
+        <button id="btn-generate">仅生成场景</button>
+      </div>
+
+      <h2 class="mt">检查器</h2>
+      <div id="inspector-body"></div>
+    </aside>
+  </main>
+
+  <div id="gallery-modal" class="modal-backdrop hidden">
+    <div class="modal-panel">
+      <div class="modal-head">
+        <h2>作品库</h2>
+        <button id="btn-gallery-close" class="icon-btn" title="关闭">×</button>
+      </div>
+      <div id="gallery-body" class="work-grid"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

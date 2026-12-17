@@ -1,0 +1,757 @@
+#!/usr/bin/env python
+"""agentViewer local server: serves the graph editor and the framework API.
+
+Standard library only. Bind to 127.0.0.1 by default: the API can write project
+files, so it must not be exposed on a public interface without auth.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+import re
+import shutil
+import sys
+import threading
+import time
+import uuid
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from agentviewer import __version__, works
+from agentviewer.backends import ue_adapter
+from agentviewer.generator import GenerationError, generate_project, llm_status
+from agentviewer.ir import base_dir, empty_project
+from agentviewer.registry import Registry
+from agentviewer.runner import run
+from agentviewer.ue_export import build_scene_script, export_project, unsupported_nodes
+from agentviewer.usd_export import export_usd
+from agentviewer.validate import validate
+from agentviewer.video import find_ffmpeg
+
+ROOT = base_dir()
+WEB_DIR = ROOT / "web"
+PROJECTS_DIR = ROOT / "projects"
+EXAMPLES_DIR = ROOT / "ir" / "examples"
+EXPORT_DIR = PROJECTS_DIR / "export"
+WORKS_DIR = ROOT / "works"
+
+PROJECT_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+MAX_BODY = 8 * 1024 * 1024
+
+
+def send_file_with_range(handler, target: Path, content_type: str) -> None:
+    body = target.read_bytes()
+    total = len(body)
+    status = 200
+    start = 0
+    end = total - 1
+    range_header = handler.headers.get("Range") or ""
+    if range_header.startswith("bytes="):
+        spec = range_header[6:].split(",", 1)[0].strip()
+        try:
+            raw_start, raw_end = spec.split("-", 1)
+            if raw_start == "":
+                length = int(raw_end)
+                start = max(0, total - length)
+                end = total - 1
+            else:
+                start = int(raw_start)
+                end = int(raw_end) if raw_end else total - 1
+            end = min(end, total - 1)
+            start = max(0, min(start, total - 1))
+            if start > end or total == 0:
+                raise ValueError("invalid range")
+            status = 206
+        except (ValueError, TypeError):
+            handler.send_response(416)
+            handler.send_header("Content-Range", f"bytes */{total}")
+            handler.end_headers()
+            return
+    chunk = body[start : end + 1] if status == 206 else body
+    handler.send_response(status)
+    handler.send_header("Content-Type", content_type)
+    handler.send_header("Accept-Ranges", "bytes")
+    if status == 206:
+        handler.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+    handler.send_header("Content-Length", str(len(chunk)))
+    handler.send_header("Cache-Control", "no-cache")
+    handler.end_headers()
+    handler.wfile.write(chunk)
+JOBS: dict[str, dict] = {}
+JOBS_LOCK = threading.Lock()
+
+
+def seed_projects() -> None:
+    PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
+    marker = PROJECTS_DIR / ".examples-seeded"
+    if marker.exists() or any(PROJECTS_DIR.glob("*.json")):
+        # Never resurrect examples the user deleted: only seed an empty store.
+        if not marker.exists():
+            try:
+                marker.write_text("seeded\n", encoding="utf-8")
+            except OSError:
+                pass
+        return
+    for example in sorted(EXAMPLES_DIR.glob("*.json")):
+        target = PROJECTS_DIR / example.name
+        if not target.exists():
+            shutil.copyfile(example, target)
+    try:
+        marker.write_text("seeded\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def project_path(project_id: str) -> Path:
+    return PROJECTS_DIR / f"{project_id}.json"
+
+
+def list_projects() -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
+    for path in sorted(PROJECTS_DIR.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        meta = data.get("meta") or {}
+        project_id = meta.get("id") or path.stem
+        has_video = latest_report_for(str(project_id), require_video=True) is not None
+        items.append(
+            {
+                "id": project_id,
+                "name": meta.get("name") or path.stem,
+                "file": path.name,
+                "hasVideo": has_video,
+            }
+        )
+    return items
+
+
+def latest_report_for(project_id: str, require_video: bool = False) -> dict | None:
+    runs_dir = EXPORT_DIR / project_id / "runs"
+    if not runs_dir.is_dir():
+        return None
+    for run in sorted((d for d in runs_dir.iterdir() if d.is_dir()), key=lambda d: d.name, reverse=True):
+        report_file = run / "report.json"
+        if not report_file.is_file():
+            continue
+        try:
+            report = json.loads(report_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if require_video and not (report.get("artifacts") or {}).get("video"):
+            continue
+        return report
+    return None
+
+
+def execute_workflow(body: dict, phase_cb=None) -> dict:
+    description = str(body.get("description") or "").strip()
+    if phase_cb:
+        phase_cb("解析需求并生成场景（LLM/规则）")
+    template = body.get("template")
+    generated, info = generate_project(
+        description, template=template if template not in (None, "", "auto") else None
+    )
+    generated.setdefault("meta", {})["generatorInfo"] = info
+    if body.get("lighting"):
+        generated.setdefault("lighting", {})["preset"] = str(body["lighting"])
+    if isinstance(body.get("postprocess"), dict):
+        generated["postprocess"] = {**(generated.get("postprocess") or {}), **body["postprocess"]}
+    project_id = generated["meta"]["id"]
+    project_path(project_id).write_text(
+        json.dumps(generated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    registry = Registry.load()
+    config = ue_adapter.UEConfig.from_env()
+    if config is not None and config.available()[0]:
+        if phase_cb:
+            phase_cb(f"UE 模拟与录制（画质 {body.get('quality') or 'high'}，约 20–60 秒）")
+        report = ue_adapter.run_scenario(
+            generated,
+            mode="mrq" if str(body.get("renderMode") or "").lower() == "mrq" else "play",
+            quality=str(body.get("quality") or "high"),
+            video=bool(body.get("video", True)),
+            fps=int(body.get("fps") or 30),
+            aspect=str(body.get("aspect") or "16:9"),
+            watermark=str(body.get("watermark") or ""),
+            audio=str(body.get("audio") or "none"),
+            webm=bool(body.get("webm")),
+            duration=float(body.get("duration") or 4.0),
+        )
+    else:
+        report = run(generated, registry=registry, seed=1, backend="mock")
+        report.setdefault("diagnostics", []).append(
+            {"severity": "warning", "code": "W_UE_CONFIG", "message": "Unreal Engine 不可用，已用 mock 后端运行（无视频）"}
+        )
+    return {"ok": True, "project": generated, "info": info, "report": report}
+
+
+def execute_run(body: dict) -> dict:
+    project = body.get("project")
+    if not isinstance(project, dict):
+        raise ValueError("body.project is required")
+    if body.get("lighting"):
+        project = {**project, "lighting": {**(project.get("lighting") or {}), "preset": str(body["lighting"])}}
+    if isinstance(body.get("postprocess"), dict):
+        project = {
+            **project,
+            "postprocess": {**(project.get("postprocess") or {}), **body["postprocess"]},
+        }
+    seed = int(body.get("seed") or 1)
+    backend = body.get("backend") or "ue"
+    mode = body.get("mode") or "play"
+    if str(body.get("renderMode") or "").lower() == "mrq":
+        mode = "mrq"
+    registry = Registry.load()
+    if backend == "ue":
+        report = ue_adapter.run_scenario(
+            project,
+            seed=seed,
+            capture=bool(body.get("capture")),
+            mode=mode,
+            video=bool(body.get("video", True)),
+            quality=str(body.get("quality") or "high"),
+            fps=int(body.get("fps") or 30),
+            aspect=str(body.get("aspect") or "16:9"),
+            watermark=str(body.get("watermark") or ""),
+            audio=str(body.get("audio") or "none"),
+            webm=bool(body.get("webm")),
+            duration=float(body.get("duration") or 4.0),
+        )
+    else:
+        report = run(project, registry=registry, seed=seed, backend="mock")
+    report["adapterNotes"] = unsupported_nodes(project, registry.capabilities())
+    return {"ok": True, "report": report}
+
+
+def start_job(kind: str, body: dict) -> dict:
+    job_id = uuid.uuid4().hex[:10]
+    job: dict = {
+        "id": job_id,
+        "kind": kind,
+        "status": "running",
+        "phase": "准备中",
+        "startedAt": time.time(),
+        "finishedAt": None,
+        "result": None,
+        "error": None,
+    }
+    with JOBS_LOCK:
+        JOBS[job_id] = job
+        for stale in list(JOBS)[:-20]:
+            JOBS.pop(stale, None)
+
+    def worker() -> None:
+        try:
+            if kind == "workflow":
+                job["result"] = execute_workflow(body, phase_cb=lambda text: job.__setitem__("phase", text))
+            else:
+                job["phase"] = "UE 模拟与录制（约 20–60 秒）" if (body.get("backend") or "ue") == "ue" else "运行中"
+                job["result"] = execute_run(body)
+            job["status"] = "done"
+        except GenerationError as exc:
+            job["status"] = "error"
+            job["error"] = str(exc)
+        except Exception as exc:  # keep the job pollable
+            job["status"] = "error"
+            job["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            job["finishedAt"] = time.time()
+
+    threading.Thread(target=worker, daemon=True).start()
+    return job
+
+
+def template_project() -> dict:
+    project = empty_project("untitled")
+    project["meta"]["name"] = "New Project"
+    project["graphs"] = [
+        {
+            "id": "graph-main",
+            "name": "Main",
+            "variables": [],
+            "nodes": [
+                {"id": "n-start", "type": "event.begin_play", "pos": {"x": 80, "y": 120}, "args": {}}
+            ],
+            "edges": [],
+        }
+    ]
+    return project
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = f"agentViewer/{__version__}"
+
+    # -- helpers --------------------------------------------------------
+
+    def _json(self, code: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _error(self, code: int, message: str, **extra) -> None:
+        self._json(code, {"ok": False, "error": message, **extra})
+
+    def _read_json(self) -> dict | None:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > MAX_BODY:
+            self._error(413, "request body is empty or too large")
+            return None
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            self._error(400, f"invalid JSON: {exc}")
+            return None
+
+    def _file(self, rel: str) -> None:
+        target = (WEB_DIR / rel).resolve()
+        if WEB_DIR.resolve() not in target.parents and target != WEB_DIR.resolve():
+            self._error(403, "forbidden")
+            return
+        if not target.is_file():
+            self._error(404, "not found")
+            return
+        content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        body = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
+
+    # -- routes ---------------------------------------------------------
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+        if path == "/api/health":
+            self._json(200, {"ok": True, "version": __version__})
+            return
+        if path == "/api/registry":
+            registry = Registry.load()
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "version": registry.data.get("version"),
+                    "pins": registry.pins,
+                    "nodes": registry.nodes,
+                    "capabilities": registry.capabilities(),
+                },
+            )
+            return
+        if path == "/api/capabilities":
+            self._json(200, {"ok": True, **Registry.load().capabilities()})
+            return
+        if path == "/api/config":
+            config = ue_adapter.UEConfig.from_env()
+            ue = config.describe() if config else {
+                "available": False,
+                "reason": "no Unreal Engine installation found; set AGENTVIEWER_UE_ENGINE",
+            }
+            self._json(
+                200,
+                {"ok": True, "ue": ue, "ffmpeg": find_ffmpeg(), "llm": llm_status(), "version": __version__},
+            )
+            return
+        if path == "/api/template":
+            self._json(200, {"ok": True, "project": template_project()})
+            return
+        if path == "/api/projects":
+            self._json(200, {"ok": True, "projects": list_projects()})
+            return
+        if path == "/api/project":
+            project_id = (query.get("id") or [""])[0]
+            if not PROJECT_ID.match(project_id):
+                self._error(400, "invalid project id")
+                return
+            target = project_path(project_id)
+            if not target.is_file():
+                self._error(404, f"project {project_id!r} not found")
+                return
+            try:
+                project = json.loads(target.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                self._error(500, f"cannot read project: {exc}")
+                return
+            self._json(200, {"ok": True, "project": project})
+            return
+        if path == "/api/example":
+            name = (query.get("id") or [""])[0]
+            target = EXAMPLES_DIR / f"{name}.json"
+            if not PROJECT_ID.match(name) or not target.is_file():
+                self._error(404, "example not found")
+                return
+            self._json(200, {"ok": True, "project": json.loads(target.read_text(encoding="utf-8"))})
+            return
+        if path == "/api/latest":
+            project_id = (query.get("project") or [""])[0]
+            if not PROJECT_ID.match(project_id):
+                self._error(400, "invalid project id")
+                return
+            require_video = (query.get("video") or ["0"])[0].lower() in ("1", "true", "yes")
+            self._json(200, {"ok": True, "report": latest_report_for(project_id, require_video=require_video)})
+            return
+        if path == "/api/works":
+            self._json(200, {"ok": True, "works": works.list_works(WORKS_DIR)})
+            return
+        if path == "/api/work":
+            work_id = (query.get("id") or [""])[0]
+            manifest = works.get_work(work_id, WORKS_DIR)
+            if manifest is None:
+                self._error(404, "work not found")
+                return
+            self._json(200, {"ok": True, "work": manifest})
+            return
+        if path == "/api/work-project":
+            work_id = (query.get("id") or [""])[0]
+            target = works.work_file(work_id, "project.json", WORKS_DIR)
+            if target is None:
+                self._error(404, "work project not found")
+                return
+            self._json(200, {"ok": True, "project": json.loads(target.read_text(encoding="utf-8"))})
+            return
+        if path == "/api/work-artifact":
+            work_id = (query.get("work") or [""])[0]
+            name = (query.get("file") or [""])[0]
+            target = works.work_file(work_id, name, WORKS_DIR)
+            if target is None:
+                self._error(404, "artifact not found")
+                return
+            send_file_with_range(self, target, works.MEDIA_TYPES.get(target.suffix.lower(), "application/octet-stream"))
+            return
+        if path == "/api/work/share":
+            work_id = (query.get("id") or [""])[0]
+            data = works.build_share_zip(work_id, WORKS_DIR)
+            if data is None:
+                self._error(404, "work not found")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{work_id}.zip"')
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if path.startswith("/s/"):
+            work_id = path[3:].strip("/")
+            manifest = works.get_work(work_id, WORKS_DIR)
+            if manifest is None:
+                self._error(404, "work not found")
+                return
+            page = works.render_share_html(
+                manifest,
+                media_base=f"/api/work-artifact?work={work_id}&file=",
+                zip_url=f"/api/work/share?id={work_id}",
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(page)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(page)
+            return
+        if path == "/api/job":
+            job_id = (query.get("id") or [""])[0]
+            with JOBS_LOCK:
+                job = JOBS.get(job_id)
+            if not job:
+                self._error(404, "job not found")
+                return
+            self._json(200, {"ok": True, "job": job})
+            return
+        if path == "/api/artifact":
+            raw = (query.get("path") or [""])[0]
+            if not raw:
+                self._error(400, "path is required")
+                return
+            target = Path(raw).resolve()
+            root = PROJECTS_DIR.resolve()
+            suffixes = {
+                ".png": "image/png",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".gif": "image/gif",
+                ".mp4": "video/mp4",
+                ".webm": "video/webm",
+            }
+            if root not in target.parents or target.suffix.lower() not in suffixes:
+                self._error(403, "artifact not allowed")
+                return
+            if not target.is_file():
+                self._error(404, "artifact not found")
+                return
+            body = target.read_bytes()
+            content_type = suffixes[target.suffix.lower()]
+            total = len(body)
+            status = 200
+            start = 0
+            end = total - 1
+            range_header = self.headers.get("Range") or ""
+            if range_header.startswith("bytes="):
+                spec = range_header[6:].split(",", 1)[0].strip()
+                try:
+                    raw_start, raw_end = spec.split("-", 1)
+                    if raw_start == "":
+                        length = int(raw_end)
+                        start = max(0, total - length)
+                        end = total - 1
+                    else:
+                        start = int(raw_start)
+                        end = int(raw_end) if raw_end else total - 1
+                    end = min(end, total - 1)
+                    start = max(0, min(start, total - 1))
+                    if start > end or total == 0:
+                        raise ValueError("invalid range")
+                    status = 206
+                except (ValueError, TypeError):
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.end_headers()
+                    return
+            chunk = body[start : end + 1] if status == 206 else body
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Accept-Ranges", "bytes")
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+            self.send_header("Content-Length", str(len(chunk)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(chunk)
+            return
+        if path.startswith("/api/"):
+            self._error(404, "unknown endpoint")
+            return
+        self._file("index.html" if path in ("", "/") else path.lstrip("/"))
+
+    def do_PUT(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/project":
+            self._error(404, "unknown endpoint")
+            return
+        query = parse_qs(parsed.query)
+        body = self._read_json()
+        if body is None:
+            return
+        project = body.get("project") if isinstance(body.get("project"), dict) else body
+        meta_id = (project.get("meta") or {}).get("id") or (query.get("id") or [""])[0]
+        if not PROJECT_ID.match(str(meta_id)):
+            self._error(400, "meta.id must match [A-Za-z0-9_-]{1,64}")
+            return
+        project.setdefault("meta", {})["id"] = meta_id
+        diagnostics = validate(project, Registry.load())
+        errors = [d for d in diagnostics if d.get("severity") == "error"]
+        if errors:
+            self._json(400, {"ok": False, "error": "project has errors", "diagnostics": diagnostics})
+            return
+        project_path(str(meta_id)).write_text(
+            json.dumps(project, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        self._json(200, {"ok": True, "id": meta_id, "diagnostics": diagnostics})
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/work":
+            query = parse_qs(parsed.query)
+            work_id = (query.get("id") or [""])[0]
+            if not works.WORK_ID.match(work_id):
+                self._error(400, "invalid work id")
+                return
+            if not works.delete_work(work_id, WORKS_DIR):
+                self._error(404, "work not found")
+                return
+            self._json(200, {"ok": True, "id": work_id})
+            return
+        if parsed.path != "/api/project":
+            self._error(404, "unknown endpoint")
+            return
+        query = parse_qs(parsed.query)
+        project_id = (query.get("id") or [""])[0]
+        if not PROJECT_ID.match(project_id):
+            self._error(400, "invalid project id")
+            return
+        target = project_path(project_id)
+        if not target.is_file():
+            self._error(404, "project not found")
+            return
+        try:
+            target.unlink()
+            shutil.rmtree(EXPORT_DIR / project_id, ignore_errors=True)
+            shutil.rmtree(PROJECTS_DIR / "baselines" / project_id, ignore_errors=True)
+        except OSError as exc:
+            self._error(500, f"delete failed: {exc}")
+            return
+        self._json(200, {"ok": True, "id": project_id})
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        body = self._read_json()
+        if body is None:
+            return
+        if parsed.path == "/api/publish":
+            try:
+                manifest = works.publish_work(
+                    body.get("project") if isinstance(body.get("project"), dict) else None,
+                    body.get("runDir"),
+                    title=body.get("title"),
+                    description=body.get("description"),
+                    template=body.get("template"),
+                    works_dir=WORKS_DIR,
+                    projects_dir=PROJECTS_DIR,
+                )
+            except (ValueError, OSError, KeyError, json.JSONDecodeError) as exc:
+                self._error(400, str(exc))
+                return
+            work_id = manifest["id"]
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "work": manifest,
+                    "shareUrl": f"/s/{work_id}",
+                    "zipUrl": f"/api/work/share?id={work_id}",
+                },
+            )
+            return
+        if parsed.path == "/api/jobs":
+            kind = str(body.get("kind") or "")
+            if kind not in ("workflow", "run"):
+                self._error(400, "kind must be workflow or run")
+                return
+            self._json(200, {"ok": True, "job": start_job(kind, body)})
+            return
+        if parsed.path in ("/api/generate", "/api/workflow"):
+            if parsed.path == "/api/workflow":
+                try:
+                    self._json(200, execute_workflow(body))
+                except GenerationError as exc:
+                    self._error(400, str(exc))
+                return
+            description = str(body.get("description") or "").strip()
+            try:
+                template = body.get("template")
+                generated, info = generate_project(
+                    description, template=template if template not in (None, "", "auto") else None
+                )
+                generated.setdefault("meta", {})["generatorInfo"] = info
+            except GenerationError as exc:
+                self._error(400, str(exc))
+                return
+            project_id = generated["meta"]["id"]
+            project_path(project_id).write_text(
+                json.dumps(generated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+            self._json(200, {"ok": True, "project": generated, "info": info})
+            return
+        project = body.get("project")
+        if not isinstance(project, dict):
+            self._error(400, "body.project is required")
+            return
+        registry = Registry.load()
+
+        if parsed.path == "/api/validate":
+            diagnostics = validate(project, registry)
+            ok = not any(d.get("severity") == "error" for d in diagnostics)
+            self._json(200, {"ok": ok, "diagnostics": diagnostics})
+            return
+        if parsed.path == "/api/run":
+            try:
+                result = execute_run({**body, "backend": body.get("backend") or "mock", "mode": body.get("mode") or "edit"})
+            except ValueError as exc:
+                self._error(400, str(exc))
+                return
+            self._json(200, result)
+            return
+        if parsed.path == "/api/export/ue":
+            project_id = (project.get("meta") or {}).get("id") or "untitled"
+            if not PROJECT_ID.match(str(project_id)):
+                self._error(400, "invalid project id")
+                return
+            try:
+                paths = export_project(project, str(EXPORT_DIR / str(project_id)))
+            except OSError as exc:
+                self._error(500, f"export failed: {exc}")
+                return
+            script_text = Path(paths["script"]).read_text(encoding="utf-8")
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "scriptPath": paths["script"],
+                    "manifestPath": paths["manifest"],
+                    "scriptPreview": script_text,
+                    "warnings": unsupported_nodes(project, registry.capabilities()),
+                },
+            )
+            return
+        if parsed.path == "/api/export/usd":
+            project_id = (project.get("meta") or {}).get("id") or "untitled"
+            if not PROJECT_ID.match(str(project_id)):
+                self._error(400, "invalid project id")
+                return
+            try:
+                paths = export_usd(project, str(EXPORT_DIR / str(project_id) / "usd"))
+            except OSError as exc:
+                self._error(500, f"USD export failed: {exc}")
+                return
+            usda = Path(paths["usda"]).read_text(encoding="utf-8")
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "usdaPath": paths["usda"],
+                    "manifestPath": paths["manifest"],
+                    "preview": usda[:4000],
+                },
+            )
+            return
+        self._error(404, "unknown endpoint")
+
+    def log_message(self, fmt: str, *args) -> None:  # quieter default logging
+        sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+
+class AgentViewerServer(ThreadingHTTPServer):
+    """Refuse silent double-binding: two servers on one port serve stale code."""
+
+    allow_reuse_address = False
+    daemon_threads = True
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="agentViewer local server")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8777)
+    parser.add_argument("--open", action="store_true", help="open the editor in a browser")
+    args = parser.parse_args()
+
+    seed_projects()
+    server = AgentViewerServer((args.host, args.port), Handler)
+    url = f"http://{args.host}:{args.port}/"
+    print(f"agentViewer {__version__} running at {url}")
+    print("Press Ctrl+C to stop.")
+    if args.open:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nstopped")
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

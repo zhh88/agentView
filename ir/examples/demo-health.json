@@ -1,0 +1,52 @@
+{
+  "format": "agentviewer.project",
+  "version": 1,
+  "meta": {
+    "id": "demo-health",
+    "name": "Health Tick Demo",
+    "description": "BeginPlay reads Health, subtracts 10 and prints the result; a test asserts the final value.",
+    "createdBy": "agent"
+  },
+  "scene": {
+    "format": "agentviewer.scene",
+    "version": 1,
+    "upAxis": "Z",
+    "prims": []
+  },
+  "graphs": [
+    {
+      "id": "graph-health",
+      "name": "Health",
+      "variables": [
+        { "name": "Health", "type": "float", "default": 100 }
+      ],
+      "nodes": [
+        { "id": "n-event", "type": "event.begin_play", "pos": { "x": 40, "y": 120 }, "args": {} },
+        { "id": "n-get", "type": "var.get", "pos": { "x": 260, "y": 60 }, "args": { "name": "Health" } },
+        { "id": "n-sub", "type": "math.subtract", "pos": { "x": 500, "y": 60 }, "args": {} },
+        { "id": "n-ten", "type": "literal.float", "pos": { "x": 260, "y": 200 }, "args": { "value": 10 } },
+        { "id": "n-set", "type": "var.set", "pos": { "x": 740, "y": 120 }, "args": { "name": "Health" } },
+        { "id": "n-print", "type": "flow.print", "pos": { "x": 980, "y": 120 }, "args": {} },
+        { "id": "n-to-string", "type": "literal.string", "pos": { "x": 740, "y": 260 }, "args": { "value": "health updated" } }
+      ],
+      "edges": [
+        { "id": "e1", "from": { "node": "n-event", "pin": "exec" }, "to": { "node": "n-set", "pin": "exec" } },
+        { "id": "e2", "from": { "node": "n-get", "pin": "value" }, "to": { "node": "n-sub", "pin": "a" } },
+        { "id": "e3", "from": { "node": "n-ten", "pin": "value" }, "to": { "node": "n-sub", "pin": "b" } },
+        { "id": "e4", "from": { "node": "n-sub", "pin": "result" }, "to": { "node": "n-set", "pin": "value" } },
+        { "id": "e5", "from": { "node": "n-set", "pin": "exec" }, "to": { "node": "n-print", "pin": "exec" } },
+        { "id": "e6", "from": { "node": "n-to-string", "pin": "value" }, "to": { "node": "n-print", "pin": "text" } }
+      ]
+    }
+  ],
+  "tests": [
+    {
+      "id": "t-health",
+      "name": "Health decreases by 10",
+      "steps": [
+        { "kind": "assert_var", "name": "Health", "op": "==", "value": 90 },
+        { "kind": "assert_trace", "op": "contains", "value": "health updated" }
+      ]
+    }
+  ]
+}

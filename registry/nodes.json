@@ -1,0 +1,588 @@
+{
+  "format": "agentviewer.registry",
+  "version": 1,
+  "pins": {
+    "exec": {
+      "kind": "exec"
+    },
+    "bool": {
+      "kind": "data",
+      "type": "bool"
+    },
+    "int": {
+      "kind": "data",
+      "type": "int"
+    },
+    "float": {
+      "kind": "data",
+      "type": "float"
+    },
+    "string": {
+      "kind": "data",
+      "type": "string"
+    },
+    "any": {
+      "kind": "data",
+      "type": "any"
+    },
+    "prim": {
+      "kind": "data",
+      "type": "prim"
+    }
+  },
+  "nodes": {
+    "event.begin_play": {
+      "title": "Event BeginPlay",
+      "category": "Events",
+      "color": "#8e2f2f",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        }
+      ],
+      "properties": [],
+      "titleZh": "开始事件"
+    },
+    "event.tick": {
+      "title": "Event Tick",
+      "category": "Events",
+      "color": "#8e2f2f",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        },
+        {
+          "name": "delta",
+          "pin": "float"
+        }
+      ],
+      "properties": [],
+      "titleZh": "帧更新"
+    },
+    "var.get": {
+      "title": "Get Variable",
+      "category": "Variables",
+      "color": "#2f5d8e",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "value",
+          "pin": "any"
+        }
+      ],
+      "properties": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "titleZh": "读取变量"
+    },
+    "var.set": {
+      "title": "Set Variable",
+      "category": "Variables",
+      "color": "#2f5d8e",
+      "inputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        },
+        {
+          "name": "value",
+          "pin": "any"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        }
+      ],
+      "properties": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "titleZh": "设置变量"
+    },
+    "literal.float": {
+      "title": "Float Literal",
+      "category": "Literals",
+      "color": "#4a5a6a",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "value",
+          "pin": "float"
+        }
+      ],
+      "properties": [
+        {
+          "name": "value",
+          "type": "number",
+          "default": 0
+        }
+      ],
+      "titleZh": "浮点数"
+    },
+    "literal.bool": {
+      "title": "Bool Literal",
+      "category": "Literals",
+      "color": "#4a5a6a",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "value",
+          "pin": "bool"
+        }
+      ],
+      "properties": [
+        {
+          "name": "value",
+          "type": "bool",
+          "default": false
+        }
+      ],
+      "titleZh": "布尔值"
+    },
+    "literal.string": {
+      "title": "String Literal",
+      "category": "Literals",
+      "color": "#4a5a6a",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "value",
+          "pin": "string"
+        }
+      ],
+      "properties": [
+        {
+          "name": "value",
+          "type": "string",
+          "default": ""
+        }
+      ],
+      "titleZh": "文本"
+    },
+    "math.add": {
+      "title": "Add",
+      "category": "Math",
+      "color": "#3f6b43",
+      "inputs": [
+        {
+          "name": "a",
+          "pin": "float"
+        },
+        {
+          "name": "b",
+          "pin": "float"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "result",
+          "pin": "float"
+        }
+      ],
+      "properties": [],
+      "titleZh": "加法"
+    },
+    "math.subtract": {
+      "title": "Subtract",
+      "category": "Math",
+      "color": "#3f6b43",
+      "inputs": [
+        {
+          "name": "a",
+          "pin": "float"
+        },
+        {
+          "name": "b",
+          "pin": "float"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "result",
+          "pin": "float"
+        }
+      ],
+      "properties": [],
+      "titleZh": "减法"
+    },
+    "math.multiply": {
+      "title": "Multiply",
+      "category": "Math",
+      "color": "#3f6b43",
+      "inputs": [
+        {
+          "name": "a",
+          "pin": "float"
+        },
+        {
+          "name": "b",
+          "pin": "float"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "result",
+          "pin": "float"
+        }
+      ],
+      "properties": [],
+      "titleZh": "乘法"
+    },
+    "math.divide": {
+      "title": "Divide",
+      "category": "Math",
+      "color": "#3f6b43",
+      "inputs": [
+        {
+          "name": "a",
+          "pin": "float"
+        },
+        {
+          "name": "b",
+          "pin": "float"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "result",
+          "pin": "float"
+        }
+      ],
+      "properties": [],
+      "titleZh": "除法"
+    },
+    "compare.greater": {
+      "title": "Greater Than",
+      "category": "Math",
+      "color": "#3f6b43",
+      "inputs": [
+        {
+          "name": "a",
+          "pin": "float"
+        },
+        {
+          "name": "b",
+          "pin": "float"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "result",
+          "pin": "bool"
+        }
+      ],
+      "properties": [],
+      "titleZh": "大于比较"
+    },
+    "flow.print": {
+      "title": "Print",
+      "category": "Flow",
+      "color": "#5a4a7a",
+      "inputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        },
+        {
+          "name": "text",
+          "pin": "string"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        }
+      ],
+      "properties": [],
+      "titleZh": "打印"
+    },
+    "flow.branch": {
+      "title": "Branch",
+      "category": "Flow",
+      "color": "#5a4a7a",
+      "inputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        },
+        {
+          "name": "condition",
+          "pin": "bool"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "true",
+          "pin": "exec"
+        },
+        {
+          "name": "false",
+          "pin": "exec"
+        }
+      ],
+      "properties": [],
+      "titleZh": "分支"
+    },
+    "scene.spawn_prim": {
+      "title": "Spawn Prim",
+      "category": "Scene",
+      "color": "#7a5a2f",
+      "inputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        },
+        {
+          "name": "prim",
+          "pin": "prim"
+        }
+      ],
+      "properties": [
+        {
+          "name": "prim",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "titleZh": "生成物体"
+    },
+    "scene.set_transform": {
+      "title": "Set Transform",
+      "category": "Scene",
+      "color": "#7a5a2f",
+      "inputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        }
+      ],
+      "properties": [
+        {
+          "name": "prim",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "location",
+          "type": "string",
+          "default": "0,0,0"
+        },
+        {
+          "name": "rotation",
+          "type": "string",
+          "default": "0,0,0"
+        },
+        {
+          "name": "scale",
+          "type": "string",
+          "default": "1,1,1"
+        }
+      ],
+      "titleZh": "设置变换"
+    },
+    "scene.object": {
+      "title": "Scene Object",
+      "titleZh": "场景对象",
+      "category": "Scene",
+      "color": "#2f6b8e",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "prim",
+          "pin": "prim"
+        }
+      ],
+      "properties": [
+        {
+          "name": "prim",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "role",
+          "type": "string",
+          "default": ""
+        }
+      ]
+    },
+    "action.verb": {
+      "title": "Action Verb",
+      "titleZh": "动词接口",
+      "category": "Flow",
+      "color": "#7a5a9e",
+      "inputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        },
+        {
+          "name": "prim",
+          "pin": "prim"
+        },
+        {
+          "name": "other",
+          "pin": "prim"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        }
+      ],
+      "properties": [
+        {
+          "name": "verb",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "name": "prim",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "name": "other",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "name": "ir",
+          "type": "string",
+          "default": ""
+        }
+      ]
+    },
+    "scene.camera": {
+      "title": "Camera",
+      "titleZh": "相机",
+      "category": "Scene",
+      "color": "#3f8f6f",
+      "inputs": [],
+      "outputs": [],
+      "properties": [
+        {
+          "name": "mode",
+          "type": "string",
+          "default": "follow"
+        },
+        {
+          "name": "target",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "name": "fov",
+          "type": "number",
+          "default": 60
+        },
+        {
+          "name": "offsetX",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "offsetY",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "offsetZ",
+          "type": "number",
+          "default": 0
+        }
+      ]
+    },
+    "assert.motion": {
+      "title": "Assert Motion",
+      "titleZh": "运动断言",
+      "category": "Flow",
+      "color": "#b07d2f",
+      "inputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        }
+      ],
+      "properties": [
+        {
+          "name": "name",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "name": "min",
+          "type": "number",
+          "default": 20
+        }
+      ]
+    },
+    "assert.artifact": {
+      "title": "Assert Artifact",
+      "titleZh": "产物断言",
+      "category": "Flow",
+      "color": "#b07d2f",
+      "inputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "exec",
+          "pin": "exec"
+        }
+      ],
+      "properties": [
+        {
+          "name": "name",
+          "type": "string",
+          "default": "screenshot"
+        }
+      ]
+    }
+  }
+}

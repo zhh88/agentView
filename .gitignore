@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.log
+*.pyo
+.env
+projects/
+works/
+demo/
+ue_smoke/*
+!ue_smoke/AgentViewerSmoke.uproject

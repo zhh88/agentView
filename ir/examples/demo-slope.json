@@ -1,0 +1,63 @@
+{
+  "format": "agentviewer.project",
+  "version": 1,
+  "meta": {
+    "id": "demo-slope",
+    "name": "Slope Scene Demo",
+    "description": "A ground plane plus a sphere, spawned at runtime, with a transform and a screenshot-style check.",
+    "createdBy": "agent"
+  },
+  "scene": {
+    "format": "agentviewer.scene",
+    "version": 1,
+    "upAxis": "Z",
+    "prims": [
+      {
+        "id": "p-ground",
+        "name": "Ground",
+        "kind": "mesh",
+        "source": "engine:/Engine/BasicShapes/Plane",
+        "transform": { "location": [0, 0, 0], "rotation": [0, 0, 0], "scale": [10, 10, 1] }
+      },
+      {
+        "id": "p-ball",
+        "name": "Ball",
+        "kind": "mesh",
+        "source": "engine:/Engine/BasicShapes/Sphere",
+        "transform": { "location": [0, 0, 300], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+        "physics": { "body": "dynamic", "mass": 1.0 }
+      }
+    ]
+  },
+  "graphs": [
+    {
+      "id": "graph-scene",
+      "name": "Scene Setup",
+      "variables": [],
+      "nodes": [
+        { "id": "n-start", "type": "event.begin_play", "pos": { "x": 40, "y": 120 }, "args": {} },
+        { "id": "n-spawn", "type": "scene.spawn_prim", "pos": { "x": 280, "y": 120 }, "args": { "prim": "Ball" } },
+        { "id": "n-move", "type": "scene.set_transform", "pos": { "x": 540, "y": 120 }, "args": { "prim": "Ball", "location": "0,0,120", "rotation": "0,0,0", "scale": "2,2,2" } },
+        { "id": "n-print", "type": "flow.print", "pos": { "x": 800, "y": 120 }, "args": {} },
+        { "id": "n-msg", "type": "literal.string", "pos": { "x": 540, "y": 260 }, "args": { "value": "ball dropped" } }
+      ],
+      "edges": [
+        { "id": "e1", "from": { "node": "n-start", "pin": "exec" }, "to": { "node": "n-spawn", "pin": "exec" } },
+        { "id": "e2", "from": { "node": "n-spawn", "pin": "exec" }, "to": { "node": "n-move", "pin": "exec" } },
+        { "id": "e3", "from": { "node": "n-move", "pin": "exec" }, "to": { "node": "n-print", "pin": "exec" } },
+        { "id": "e4", "from": { "node": "n-msg", "pin": "value" }, "to": { "node": "n-print", "pin": "text" } }
+      ]
+    }
+  ],
+  "tests": [
+    {
+      "id": "t-scene",
+      "name": "Ball spawned and moved",
+      "steps": [
+        { "kind": "assert_scene", "op": "count", "value": 2 },
+        { "kind": "assert_scene", "op": "contains", "value": "Ball" },
+        { "kind": "assert_trace", "op": "contains", "value": "ball dropped" }
+      ]
+    }
+  ]
+}
