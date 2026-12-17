@@ -1779,10 +1779,12 @@ if (graphSelectEl) {
     const registry = await api("GET", "/api/registry");
     state.registry = { nodes: registry.nodes, pins: registry.pins };
     state.capabilities = registry.capabilities;
-    state.config = await api("GET", "/api/config");
-    await refreshProjects();
-    const preferred =
-      state.projects.find((p) => p.id === "demo-play" && p.hasVideo) ||
+  state.config = await api("GET", "/api/config");
+  await refreshProjects();
+  const requestedProject = new URLSearchParams(location.search).get("project");
+  const preferred =
+    (requestedProject && state.projects.find((p) => p.id === requestedProject)) ||
+    state.projects.find((p) => p.id === "demo-play" && p.hasVideo) ||
       state.projects.find((p) => p.hasVideo) ||
       state.projects.find((p) => p.id === "demo-play") ||
       state.projects.find((p) => p.id === "demo-showcase") ||

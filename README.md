@@ -139,6 +139,7 @@ python tools/preflight.py --require-ue --require-ffmpeg
   顶栏“重载”按钮可手动拉取服务端最新项目。
 - 运行参数（fps、画幅、灯光、水印、音频、WebM、MRQ、时长、后处理）写入
   `project.renderSettings`，重新加载项目时恢复到界面。
+- 支持深链接：`http://127.0.0.1:8777/?project=<projectId>` 直接打开指定项目（便于录屏/演示/分享）。
 - 运行中可点“取消当前任务”：终止 UE 子进程树；生成阶段取消则跳过 UE 启动。
 - 旧运行目录默认每个项目保留最近 8 次（`AGENTVIEWER_KEEP_RUNS`），任务结束后自动清理；
   作品库底部“清理旧运行”可手动触发并显示释放空间。已发布作品快照不受影响。
