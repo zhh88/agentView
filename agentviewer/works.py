@@ -185,6 +185,21 @@ def delete_work(work_id: str, works_dir: str | Path | None = None) -> bool:
     return not target.exists()
 
 
+def attach_douyin(work_id: str, info: dict[str, Any], works_dir: str | Path | None = None) -> dict[str, Any] | None:
+    manifest = get_work(work_id, works_dir)
+    if manifest is None:
+        return None
+    if not WORK_ID.match(str(work_id or "")):
+        return None
+    default_works, _ = _default_roots()
+    root = Path(works_dir or default_works)
+    manifest["douyin"] = info
+    (root / work_id / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return manifest
+
+
 def work_file(work_id: str, name: str, works_dir: str | Path | None = None) -> Path | None:
     if not WORK_ID.match(str(work_id or "")) or name not in ARTIFACT_FILES:
         return None
@@ -222,6 +237,10 @@ def render_share_html(manifest: dict[str, Any], media_base: str = "", zip_url: s
         downloads.append(f'<a class="btn" download href="{_escape(media_base + "poster.png")}">封面 PNG</a>')
     if zip_url:
         downloads.append(f'<a class="btn primary" href="{_escape(zip_url)}">下载分享包 ZIP</a>')
+        if manifest.get("douyin"):
+            downloads.append(
+                f'<a class="btn" href="/api/douyin/artifact?id={_escape(manifest.get("id"))}&file=douyin_share.zip">抖音分享包 ZIP</a>'
+            )
     download_html = " ".join(downloads)
     stage_html = "".join(f'<span class="chip">{_escape(stage)}</span>' for stage in stages)
     check_html = "".join(

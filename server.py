@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from agentviewer import __version__, works
+from agentviewer import __version__, douyin, works
 from agentviewer.env import load_dotenv
 from agentviewer.backends import ue_adapter
 from agentviewer.generator import GenerationError, generate_project, llm_status
@@ -301,6 +301,128 @@ def execute_run(body: dict, cancel_cb=None) -> dict:
     return {"ok": True, "report": report}
 
 
+def _vertical_run_matches(
+    project: dict,
+    report: dict,
+    *,
+    fps: int,
+    duration: float,
+    quality: str,
+    render_mode: str,
+) -> bool:
+    if not report or not report.get("ok") or str(report.get("aspect") or "") != "9:16":
+        return False
+    artifacts = report.get("artifacts") or {}
+    if not artifacts.get("video") or not artifacts.get("runDir"):
+        return False
+    try:
+        request = json.loads((Path(artifacts["runDir"]) / "request.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    request_project = request.get("project") if isinstance(request.get("project"), dict) else {}
+    if (request_project.get("meta") or {}).get("version") != (project.get("meta") or {}).get("version"):
+        return False
+    if str(request.get("aspect") or "") != "9:16":
+        return False
+    try:
+        if int(request.get("fps") or 30) != int(fps):
+            return False
+        if abs(float(request.get("duration") or 0) - float(duration)) > 0.02:
+            return False
+    except (TypeError, ValueError):
+        return False
+    if str(request.get("quality") or "high") != quality:
+        return False
+    request_mode = str(request.get("mode") or "play").lower()
+    if request_mode == "play":
+        request_mode = "pie"
+    return request_mode == render_mode
+
+
+def execute_douyin(body: dict, phase_cb=None, cancel_cb=None) -> dict:
+    project = body.get("project")
+    if not isinstance(project, dict):
+        raise ValueError("body.project is required")
+    meta = project.get("meta") or {}
+    project_id = str(meta.get("id") or "")
+    if cancel_cb and cancel_cb():
+        return {"ok": True, "cancelled": True}
+    quality = str(body.get("quality") or "high")
+    try:
+        fps = int(body.get("fps") or 30)
+    except (TypeError, ValueError):
+        fps = 30
+    try:
+        duration = min(max(float(body.get("duration") or meta.get("duration") or 4.0), 1.0), 15.0)
+    except (TypeError, ValueError):
+        duration = 4.0
+    render_mode = str(body.get("renderMode") or "pie").lower()
+    if render_mode not in ("pie", "mrq"):
+        render_mode = "pie"
+    report = None
+    if body.get("reuse", True) and project_id:
+        try:
+            latest = latest_report_for(project_id, require_video=True)
+        except Exception:
+            latest = None
+        if latest and _vertical_run_matches(
+            project, latest, fps=fps, duration=duration, quality=quality, render_mode=render_mode
+        ):
+            report = latest
+    if report is None:
+        if phase_cb:
+            phase_cb("渲染 9:16 竖屏视频（约 20–60 秒）")
+        run_result = execute_run(
+            {
+                "project": project,
+                "backend": "ue",
+                "mode": "play",
+                "renderMode": render_mode,
+                "quality": quality,
+                "fps": fps,
+                "aspect": "9:16",
+                "duration": duration,
+                "watermark": str(body.get("watermark") or ""),
+                "audio": str(body.get("audio") or "none"),
+                "webm": False,
+                "video": True,
+            },
+            cancel_cb=cancel_cb,
+        )
+        report = run_result.get("report") or {}
+    if cancel_cb and cancel_cb():
+        return {"ok": True, "cancelled": True}
+    if not report.get("ok") or not ((report.get("artifacts") or {}).get("video")):
+        details = "; ".join(
+            str(item.get("message") or item.get("code"))
+            for item in (report.get("diagnostics") or [])[:3]
+        )
+        raise RuntimeError("9:16 竖屏渲染失败，未得到视频：" + (details or "unknown error"))
+    if phase_cb:
+        phase_cb("发布作品并生成封面/文案/分享包")
+    title = str(body.get("title") or meta.get("name") or "未命名作品")
+    work = works.publish_work(
+        project,
+        report["artifacts"]["runDir"],
+        title=title,
+        description=str(meta.get("description") or ""),
+        template=str(body.get("template") or meta.get("template") or ""),
+        works_dir=WORKS_DIR,
+        projects_dir=PROJECTS_DIR,
+    )
+    base_url = str(
+        body.get("baseUrl")
+        or os.environ.get("AGENTVIEWER_PUBLIC_URL")
+        or "http://127.0.0.1:8777"
+    )
+    try:
+        info = douyin.build_douyin_package(project, report, work, base_url=base_url)
+    except Exception as exc:
+        raise RuntimeError(f"抖音分享包生成失败：{exc}") from exc
+    works.attach_douyin(work["id"], info, WORKS_DIR)
+    return {"ok": True, "work": work, "douyin": info}
+
+
 def start_job(kind: str, body: dict) -> dict:
     job_id = uuid.uuid4().hex[:10]
     job: dict = {
@@ -323,6 +445,12 @@ def start_job(kind: str, body: dict) -> dict:
         try:
             if kind == "workflow":
                 job["result"] = execute_workflow(
+                    body,
+                    phase_cb=lambda text: job.__setitem__("phase", text),
+                    cancel_cb=lambda: bool(job.get("cancelled")),
+                )
+            elif kind == "douyin":
+                job["result"] = execute_douyin(
                     body,
                     phase_cb=lambda text: job.__setitem__("phase", text),
                     cancel_cb=lambda: bool(job.get("cancelled")),
@@ -503,6 +631,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._error(404, "work project not found")
                 return
             self._json(200, {"ok": True, "project": json.loads(target.read_text(encoding="utf-8"))})
+            return
+        if path == "/api/douyin/artifact":
+            work_id = (query.get("id") or [""])[0]
+            name = (query.get("file") or [""])[0]
+            target = douyin.douyin_file(work_id, name)
+            if target is None:
+                self._error(404, "douyin artifact not found")
+                return
+            send_file_with_range(self, target, douyin.DOUYIN_FILES.get(name, "application/octet-stream"))
             return
         if path == "/api/work-artifact":
             work_id = (query.get("work") or [""])[0]
@@ -691,6 +828,7 @@ class Handler(BaseHTTPRequestHandler):
             if not works.delete_work(work_id, WORKS_DIR):
                 self._error(404, "work not found")
                 return
+            shutil.rmtree(ROOT / "shares" / "douyin" / work_id, ignore_errors=True)
             self._json(200, {"ok": True, "id": work_id})
             return
         if parsed.path != "/api/project":
@@ -746,8 +884,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/jobs":
             kind = str(body.get("kind") or "")
-            if kind not in ("workflow", "run"):
-                self._error(400, "kind must be workflow or run")
+            if kind not in ("workflow", "run", "douyin"):
+                self._error(400, "kind must be workflow, run or douyin")
                 return
             self._json(200, {"ok": True, "job": start_job(kind, body)})
             return

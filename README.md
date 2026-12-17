@@ -229,6 +229,21 @@ $env:AGENTVIEWER_UE_SMOKE="1"; python -m unittest tests.test_ue_smoke -v   # 可
 - 接口：`POST /api/publish`、`GET /api/works`、`GET /api/work`、`GET /api/work-project`、
   `GET /api/work-artifact`、`GET /api/work/share`、`DELETE /api/work`。
 
+## 抖音分享包（一键发布）
+
+- 右侧舞台“抖音分享包”按钮或 `POST /api/jobs {kind:"douyin", ...}`：
+  1. 自动渲染/复用 1080×1920 9:16 竖屏视频（PIE 或 MRQ，按当前 quality/fps/时长）；
+  2. 发布不可变作品快照；
+  3. 生成 `video_douyin.mp4`（9:16 + 标题/需求字幕 + 2.5s 片尾卡）、
+     `cover.png`、`copy.md`（3 个标题、正文、话题、口播稿）、`README.txt`、`project.json`、
+     `douyin_share.zip`，并附作品页 `/s/<workId>` 链接。
+- 作品库卡片出现“抖音包”下载；作品 manifest 记录 `douyin` 信息；分享页在线版也提供抖音分享包下载。
+- 接口：`GET /api/douyin/artifact?id=<workId>&file=video_douyin.mp4|cover.png|copy.md|douyin_share.zip`
+  （视频/封面支持 Range）。
+- 依赖：ffmpeg（必需）+ Pillow（排版必需）；成片默认无音轨，上传抖音后添加 BGM/配音。
+- 可设置 `AGENTVIEWER_PUBLIC_URL`（或请求里的 `baseUrl`）作为作品页链接前缀，
+  默认 `http://127.0.0.1:8777`。
+
 ## 文档
 
 - [架构总览](docs/ARCHITECTURE.md)

@@ -77,6 +77,7 @@
           <button id="btn-apply-scene" class="primary">应用修改并重新生成</button>
           <button id="btn-refresh-result">刷新结果</button>
           <button id="btn-publish">发布作品</button>
+          <button id="btn-douyin" title="生成 9:16 抖音成片、封面、文案并发布作品">抖音分享包</button>
         </div>
       </aside>
     </section>
@@ -169,6 +170,16 @@
         <button id="btn-cleanup">清理旧运行（保留最近 8 次）</button>
         <span id="cleanup-info" class="muted"></span>
       </div>
+    </div>
+  </div>
+
+  <div id="douyin-modal" class="modal-backdrop hidden">
+    <div class="modal-panel">
+      <div class="modal-head">
+        <h2>抖音分享包</h2>
+        <button id="btn-douyin-close" class="icon-btn" title="关闭">×</button>
+      </div>
+      <div id="douyin-body"></div>
     </div>
   </div>
 

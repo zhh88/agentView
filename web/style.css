@@ -159,6 +159,17 @@ aside h2.mt { margin-top: 18px; }
 .work-empty { color: var(--muted); padding: 26px; text-align: center; grid-column: 1 / -1; }
 .modal-foot { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .modal-foot button { font-size: 12px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel-2); color: var(--text); cursor: pointer; }
+.douyin-layout { display: flex; gap: 20px; flex-wrap: wrap; }
+.douyin-preview { flex: 0 0 260px; }
+.douyin-preview video { width: 100%; aspect-ratio: 9 / 16; background: #000; border-radius: 8px; display: block; }
+.douyin-preview img { width: 110px; margin-top: 8px; border-radius: 4px; border: 1px solid var(--line); }
+.douyin-info { flex: 1 1 320px; min-width: 260px; }
+.douyin-info h3 { margin: 0 0 6px; font-size: 15px; }
+.douyin-info .muted { font-size: 12px; line-height: 1.5; }
+.douyin-copy { white-space: pre-wrap; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 10px; font-size: 12px; line-height: 1.55; max-height: 240px; overflow: auto; }
+.douyin-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.douyin-actions a, .douyin-actions button { font-size: 12px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); text-decoration: none; background: var(--panel); cursor: pointer; }
+.douyin-actions a:hover, .douyin-actions button:hover { border-color: var(--accent); }
 #stage { border-left: 1px solid var(--line); background: var(--panel); padding: 12px; overflow: auto; min-width: 0; }
 #stage h3 { font-size: 13px; margin: 0 0 8px; color: var(--muted); font-weight: 600; }
 #stage video { width: 100%; border-radius: 6px; background: #000; display: block; margin-bottom: 8px; }

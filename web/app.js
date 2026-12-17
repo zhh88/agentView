@@ -37,6 +37,7 @@ const state = {
   frameTimer: null,
   works: [],
   activeJobId: null,
+  lastDouyin: null,
 };
 
 const canvas = $("#canvas");
@@ -797,6 +798,7 @@ function renderGallery() {
           <div class="work-actions">
             <a href="/s/${encodeURIComponent(work.id)}" target="_blank" rel="noopener">分享页</a>
             <a href="/api/work/share?id=${encodeURIComponent(work.id)}">分享包</a>
+            ${work.douyin ? `<a href="/api/douyin/artifact?id=${encodeURIComponent(work.id)}&file=douyin_share.zip">抖音包</a>` : ""}
             <button data-work-action="copy" data-work-id="${esc(work.id)}">复制链接</button>
             <button data-work-action="load" data-work-id="${esc(work.id)}">打开工程</button>
             <button data-work-action="delete" data-work-id="${esc(work.id)}">删除</button>
@@ -879,6 +881,100 @@ async function copyWorkLink(id) {
     setStatus(`分享链接已复制：${url}`, "ok");
   } catch (error) {
     window.prompt("复制分享链接", url);
+  }
+}
+
+async function generateDouyinPackage() {
+  if (!state.project) {
+    setStatus("请先打开项目", "err");
+    return;
+  }
+  const button = $("#btn-douyin");
+  if (button) button.disabled = true;
+  const quality = $("#quality-select").value;
+  const opts = renderOptions();
+  setStatus("正在生成抖音分享包：9:16 渲染 → 发布作品 → 封面/文案/打包…");
+  try {
+    const data = await waitForJob(
+      "douyin",
+      {
+        project: state.project,
+        title: state.project.meta?.name || "未命名作品",
+        template: state.project.meta?.template || opts.template,
+        quality,
+        ...opts,
+        baseUrl: location.origin,
+      },
+      (job, elapsed) => setStatus(`抖音分享包生成中（已等待 ${elapsed}s）· ${job.phase || "运行中"}`)
+    );
+    state.lastDouyin = data.douyin;
+    renderDouyinResult(data.douyin);
+    setStatus("抖音分享包已生成", "ok");
+    await refreshWorks();
+  } catch (error) {
+    setStatus(
+      error.cancelled ? "任务已取消" : `抖音分享包生成失败：${error.message}`,
+      error.cancelled ? "ok" : "err"
+    );
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function renderDouyinResult(info) {
+  const modal = $("#douyin-modal");
+  const box = $("#douyin-body");
+  if (!modal || !box || !info) return;
+  const copy = info.copy || {};
+  const copyText =
+    copy.fullText ||
+    [copy.titles?.[0], copy.caption, (copy.hashtags || []).join(" "), copy.shareUrl]
+      .filter(Boolean)
+      .join("\n\n");
+  box.innerHTML = `<div class="douyin-layout">
+    <div class="douyin-preview">
+      <video controls loop muted playsinline preload="metadata" poster="${esc(info.urls.cover)}" src="${esc(info.urls.video)}"></video>
+      <img src="${esc(info.urls.cover)}" alt="cover">
+    </div>
+    <div class="douyin-info">
+      <h3>${esc(info.title)}</h3>
+      <div class="muted">1080×1920 · ${esc(info.fps)}fps · ${esc(info.duration)}s · 作品页 <a href="${esc(info.shareUrl)}" target="_blank" rel="noopener">${esc(info.shareUrl)}</a></div>
+      <div class="douyin-actions">
+        <a href="${esc(info.urls.video)}" download>下载视频</a>
+        <a href="${esc(info.urls.cover)}" download>下载封面</a>
+        <a href="${esc(info.urls.copy)}" download>下载文案</a>
+        <a class="primary" href="${esc(info.urls.zip)}" download>下载分享包 ZIP</a>
+        <a href="${esc(info.shareUrl)}" target="_blank" rel="noopener">打开作品页</a>
+        <button data-douyin-copy="link">复制作品链接</button>
+        <button data-douyin-copy="all">复制发布文案</button>
+      </div>
+      <div class="douyin-copy">${esc(copyText)}</div>
+      <div class="muted mt">视频无音轨，可直接上传抖音后再加 BGM/配音；封面、标题、文案、作品页链接都在分享包中。</div>
+    </div>
+  </div>`;
+  modal.classList.remove("hidden");
+}
+
+function closeDouyinModal() {
+  $("#douyin-modal")?.classList.add("hidden");
+}
+
+async function copyDouyinText(kind) {
+  const info = state.lastDouyin;
+  if (!info) return;
+  const copy = info.copy || {};
+  const text =
+    kind === "link"
+      ? info.shareUrl
+      : copy.fullText ||
+        [copy.titles?.[0], copy.caption, (copy.hashtags || []).join(" "), copy.shareUrl]
+          .filter(Boolean)
+          .join("\n\n");
+  try {
+    await navigator.clipboard.writeText(text);
+    setStatus(kind === "link" ? "作品链接已复制" : "发布文案已复制", "ok");
+  } catch (error) {
+    window.prompt("复制内容", text);
   }
 }
 
@@ -1695,6 +1791,15 @@ $("#btn-add-light").addEventListener("click", addSceneLight);
 $("#btn-gallery").addEventListener("click", openGallery);
 $("#btn-gallery-close").addEventListener("click", closeGallery);
 $("#btn-publish").addEventListener("click", publishWork);
+$("#btn-douyin").addEventListener("click", generateDouyinPackage);
+$("#btn-douyin-close").addEventListener("click", closeDouyinModal);
+$("#douyin-modal").addEventListener("click", (event) => {
+  if (event.target.id === "douyin-modal") closeDouyinModal();
+});
+$("#douyin-body").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-douyin-copy]");
+  if (button) copyDouyinText(button.dataset.douyinCopy);
+});
 $("#btn-project-reload").addEventListener("click", reloadCurrentProject);
 $("#btn-cancel-job").addEventListener("click", cancelActiveJob);
 $("#btn-cleanup").addEventListener("click", cleanupOldRuns);

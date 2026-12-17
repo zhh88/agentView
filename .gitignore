@@ -5,6 +5,7 @@ __pycache__/
 .env
 projects/
 works/
+shares/
 demo/
 ue_smoke/*
 !ue_smoke/AgentViewerSmoke.uproject
