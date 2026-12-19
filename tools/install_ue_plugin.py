@@ -10,9 +10,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_SRC = ROOT / "ue_plugin" / "AgentViewerUE"
+NATIVE_SRC = ROOT / "ue_plugin_native" / "AgentViewerUE"
 
 
-def install(project: Path, disable: bool = False) -> None:
+def install(project: Path, disable: bool = False, native: bool = False) -> None:
     project = project.resolve()
     if project.suffix.lower() != ".uproject" or not project.is_file():
         raise SystemExit(f"not a .uproject file: {project}")
@@ -28,6 +29,13 @@ def install(project: Path, disable: bool = False) -> None:
             shutil.rmtree(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(PLUGIN_SRC, destination)
+        if native:
+            if not NATIVE_SRC.is_dir():
+                raise SystemExit(f"native overlay missing: {NATIVE_SRC}")
+            shutil.copyfile(NATIVE_SRC / "AgentViewerUE.uplugin", destination / "AgentViewerUE.uplugin")
+            source_dir = NATIVE_SRC / "Source"
+            if source_dir.is_dir():
+                shutil.copytree(source_dir, destination / "Source", dirs_exist_ok=True)
         if entry is None:
             plugins.append({"Name": "AgentViewerUE", "Enabled": True})
         else:
@@ -45,8 +53,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True, help="Path to a .uproject file")
     parser.add_argument("--disable", action="store_true", help="Only disable the plugin entry")
+    parser.add_argument("--native", action="store_true", help="Install the optional C++ Editor module overlay")
     args = parser.parse_args()
-    install(Path(args.project), disable=args.disable)
+    install(Path(args.project), disable=args.disable, native=args.native)
     return 0
 
 

@@ -21,14 +21,23 @@ service on `127.0.0.1:8765` (configurable via `AGENTVIEWER_UE_BRIDGE_HOST`,
 
 Actions: `state.get`, `scene.apply`, `scene.clear`, `actor.spawn`,
 `actor.set_transform`, `actor.set_material`, `actor.set_physics`,
-`actor.delete`, `world.save`.
+`actor.delete`, `world.save`, `render.start`, `render.status`.
 
 Actors created by the bridge use labels with the `AV_` prefix. Scene clear and
 state only touch those actors, never unrelated user actors.
 
+`render.start` runs agentViewer's existing `bridge.py` PIE/MRQ render inside this
+already-open editor, with `keepEditorOpen` set: it temporarily clears `AV_`
+actors, renders with the bridge scene, cleans up the temporary actors, and then
+restores the applied `AV_` scene after the report is written. `render.status`
+reports the last render. Scene/actor actions are wrapped in UE editor
+transactions so Ctrl+Z can undo them.
+
 ## Boundaries
 
-- Video rendering (PIE/MRQ) is still executed by agentViewer's asynchronous UE
-  render worker; the persistent bridge currently owns scene authoring/state.
-- Constraints (pendulum joints) and ropes are applied by the render pipeline,
-  not by this bridge yet.
+- Persistent rendering depends on agentViewer's `agentviewer` Python package
+  path being supplied by the server (`root` argument, normally the repo root).
+- Constraints (pendulum joints) and ropes are applied by the render bridge, but
+  not by the persistent scene-edit actions yet.
+- If the bridge is offline, agentViewer falls back to launching a batch UE
+  render process.

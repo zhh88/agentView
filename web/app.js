@@ -771,6 +771,27 @@ async function refreshWorks() {
   renderGallery();
 }
 
+async function refreshAppStatus() {
+  const label = $("#app-status");
+  if (!label) return;
+  try {
+    const data = await api("GET", "/api/apps");
+    const ue = (data.apps || []).find((app) => app.id === "ue");
+    if (!ue) {
+      label.textContent = "";
+      return;
+    }
+    if (ue.online) {
+      label.textContent = `UE 持久化桥在线 · 渲染在已打开 UE 编辑器中执行 · ${ue.capabilities.length} 项能力`;
+    } else {
+      const fallback = ue.batchRender?.available ? "将回退批量 UE 渲染进程" : "批量渲染也不可用";
+      label.textContent = `UE 持久化桥离线 · ${fallback}`;
+    }
+  } catch (error) {
+    label.textContent = `应用驱动状态不可用：${error.message}`;
+  }
+}
+
 function renderGallery() {
   const box = $("#gallery-body");
   if (!box) return;
@@ -1894,9 +1915,10 @@ if (graphSelectEl) {
       state.projects.find((p) => p.id === "demo-play") ||
       state.projects.find((p) => p.id === "demo-showcase") ||
       state.projects[0];
-    if (preferred) await loadProject(preferred.id);
-    else await newProject();
-    setStatus("就绪", "ok");
+  if (preferred) await loadProject(preferred.id);
+  else await newProject();
+  await refreshAppStatus();
+  setStatus("就绪", "ok");
   } catch (error) {
     setStatus(`初始化失败：${error.message}`, "err");
   }

@@ -26,6 +26,86 @@ def _write_report(path: str, report: dict) -> None:
     os.replace(tmp, path)
 
 
+def _keep_editor_open(request: dict | None) -> bool:
+    if isinstance(request, dict) and request.get("keepEditorOpen"):
+        return True
+    return os.environ.get("AGENTVIEWER_KEEP_EDITOR_OPEN", "").lower() in ("1", "true", "yes")
+
+
+def _actor_label_set(unreal) -> set[str]:
+    try:
+        eas = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+        return {str(actor.get_actor_label()) for actor in eas.get_all_level_actors()}
+    except Exception:
+        return set()
+
+
+def _cleanup_new_actors(unreal, before_labels: set[str]) -> int:
+    """Remove actors spawned by this in-editor render, preserving existing ones."""
+    removed = 0
+    try:
+        eas = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+        for actor in list(eas.get_all_level_actors()):
+            try:
+                if str(actor.get_actor_label()) not in before_labels:
+                    eas.destroy_actor(actor)
+                    removed += 1
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return removed
+
+
+def _package_path(path: str | None) -> str:
+    text = str(path or "")
+    return text.split(".")[0] if text else ""
+
+
+def _editor_world_package(unreal) -> str:
+    try:
+        world = unreal.EditorLevelLibrary.get_editor_world()
+        return _package_path(world.get_path_name()) if world is not None else ""
+    except Exception:
+        return ""
+
+
+def _load_editor_map(unreal, path: str) -> bool:
+    package = _package_path(path)
+    if not package:
+        return False
+    try:
+        unreal.EditorLoadingAndSavingUtils.load_map(package)
+        return True
+    except Exception:
+        pass
+    try:
+        return bool(unreal.EditorLevelLibrary.load_level(package))
+    except Exception:
+        return False
+
+
+def _cleanup_stale_mrq_assets(unreal, keep_paths: set[str]) -> list[str]:
+    """Delete temporary MRQ maps/sequences from earlier agentViewer runs."""
+    removed: list[str] = []
+    try:
+        assets = unreal.EditorAssetLibrary.list_assets("/Game/AgentViewer", recursive=True, include_folder=False)
+    except Exception:
+        return removed
+    for raw in assets:
+        package = _package_path(raw)
+        if not package or package in keep_paths:
+            continue
+        if "/Maps/AVMRQ" not in package and "/AVSeq_" not in package:
+            continue
+        try:
+            if unreal.EditorAssetLibrary.delete_asset(package):
+                removed.append(package)
+        except Exception:
+            continue
+    return removed
+
+
 def _asset_path(source: str | None) -> str | None:
     if not source:
         return None
@@ -636,6 +716,8 @@ def _run_play(unreal, request: dict, report: dict, report_path: str, started: fl
     shots.sort(key=lambda item: item["at"])
     state = {
         "frame": 0,
+        "pre_labels": _actor_label_set(unreal),
+        "cancel_file": os.environ.get("AGENTVIEWER_CANCEL_FILE", ""),
         "t0": None,
         "play_requested": False,
         "initial": None,
@@ -1141,6 +1223,37 @@ def _run_play(unreal, request: dict, report: dict, report_path: str, started: fl
                 "captureMs": round(sum(item[0] for item in timings) / len(timings) * 1000, 1),
                 "exportMs": round(sum(item[1] for item in timings) / len(timings) * 1000, 1),
             }
+        keep_open = _keep_editor_open(request)
+        if keep_open:
+            _cleanup_new_actors(unreal, state.get("pre_labels") or set())
+            original_map = state.get("original_map_path") or ""
+            current_map = _editor_world_package(unreal)
+            if original_map and original_map != current_map:
+                if _load_editor_map(unreal, original_map):
+                    state.setdefault("warnings", []).append("restored original map after MRQ: " + original_map)
+                else:
+                    report.setdefault("diagnostics", []).append(
+                        {
+                            "severity": "warning",
+                            "code": "W_UE_MRQ_MAP_RESTORE",
+                            "message": "could not reload original map after MRQ: " + original_map,
+                        }
+                    )
+            current_map = _editor_world_package(unreal)
+            for asset in (state.get("sequence_asset"), state.get("temp_map_path")):
+                package = _package_path(asset)
+                if package and package not in {original_map, current_map}:
+                    try:
+                        unreal.EditorAssetLibrary.delete_asset(package)
+                    except Exception:
+                        pass
+            try:
+                _cleanup_stale_mrq_assets(
+                    unreal,
+                    {path for path in (original_map, current_map) if path},
+                )
+            except Exception:
+                pass
         report["durationMs"] = round((time.perf_counter() - started) * 1000, 2)
         _write_report(report_path, report)
         if state.get("rt_asset"):
@@ -1152,15 +1265,24 @@ def _run_play(unreal, request: dict, report: dict, report_path: str, started: fl
             unreal.unregister_slate_post_tick_callback(state["handle"])
         except Exception:
             pass
-        try:
-            unreal.SystemLibrary.quit_editor()
-        except Exception:
-            pass
+        if not keep_open:
+            try:
+                unreal.SystemLibrary.quit_editor()
+            except Exception:
+                pass
 
     def tick(_dt) -> None:
         state["frame"] += 1
         frame = state["frame"]
         try:
+            cancel_file = state.get("cancel_file") or os.environ.get("AGENTVIEWER_CANCEL_FILE", "")
+            if cancel_file and os.path.exists(cancel_file) and state.get("t0") is not None:
+                state["errors"].append({"severity": "error", "code": "E_UE_CANCELLED", "message": "render cancelled"})
+                state["finish_elapsed"] = max(0.0, time.time() - state["t0"])
+                state["after"] = state.get("last") or state.get("initial")
+                state["done"] = True
+                finish()
+                return
             if frame == 3:
                 setup_scene()
             elif frame == 5:
@@ -1350,6 +1472,7 @@ def _run_mrq(unreal, request: dict, report: dict, report_path: str, started: flo
 
     state = {
         "frame": 0,
+        "pre_labels": _actor_label_set(unreal),
         "started": False,
         "start_time": 0.0,
         "initial": None,
@@ -1358,6 +1481,9 @@ def _run_mrq(unreal, request: dict, report: dict, report_path: str, started: flo
         "errors": [],
         "warnings": [],
         "sequence": None,
+        "sequence_asset": "",
+        "original_map_path": "",
+        "temp_map_path": "",
         "job": None,
         "executor": None,
         "frames": [],
@@ -1442,18 +1568,44 @@ def _run_mrq(unreal, request: dict, report: dict, report_path: str, started: flo
                 {"severity": "error", "code": "E_UE_MRQ_REPORT", "message": traceback.format_exc(limit=4)}
             )
             report["ok"] = False
+        keep_open = _keep_editor_open(request)
+        if keep_open:
+            _cleanup_new_actors(unreal, state.get("pre_labels") or set())
         report["durationMs"] = round((time.perf_counter() - started) * 1000, 2)
         _write_report(report_path, report)
         try:
             unreal.unregister_slate_post_tick_callback(state["handle"])
         except Exception:
             pass
-        try:
-            unreal.SystemLibrary.quit_editor()
-        except Exception:
-            pass
+        if not keep_open:
+            try:
+                unreal.SystemLibrary.quit_editor()
+            except Exception:
+                pass
 
     def setup_mrq() -> None:
+        persistent_mode = _keep_editor_open(request)
+        original_map = _editor_world_package(unreal)
+        state["original_map_path"] = original_map
+        if persistent_mode and original_map:
+            try:
+                unreal.EditorLoadingAndSavingUtils.save_current_level()
+            except Exception:
+                pass
+        temp_map = (
+            f"/Game/AgentViewer/Maps/AVMRQ_{safe_id}"
+            if persistent_mode
+            else "/Game/AgentViewer/Maps/AVMRQMap"
+        )
+        state["temp_map_path"] = temp_map
+        if persistent_mode:
+            try:
+                _cleanup_stale_mrq_assets(
+                    unreal,
+                    {path for path in (original_map, _editor_world_package(unreal)) if path},
+                )
+            except Exception:
+                pass
         runtime.apply_scene()
         prims = (project.get("scene") or {}).get("prims", [])
         points = [((p.get("transform") or {}).get("location") or [0, 0, 0]) for p in prims]
@@ -1533,8 +1685,11 @@ def _run_mrq(unreal, request: dict, report: dict, report_path: str, started: flo
         early_world = ues.get_editor_world() if hasattr(ues, "get_editor_world") else None
         if early_world is None:
             early_world = unreal.EditorLevelLibrary.get_editor_world()
+        state["early_map_saved"] = False
         try:
-            unreal.EditorLoadingAndSavingUtils.save_map(early_world, "/Game/AgentViewer/Maps/AVMRQMap")
+            state["early_map_saved"] = bool(
+                unreal.EditorLoadingAndSavingUtils.save_map(early_world, temp_map)
+            )
         except Exception:
             pass
         tools = unreal.AssetToolsHelpers.get_asset_tools()
@@ -1573,17 +1728,30 @@ def _run_mrq(unreal, request: dict, report: dict, report_path: str, started: flo
             except Exception:
                 pass
         state["sequence"] = sequence.get_path_name()
+        state["sequence_asset"] = _package_path(sequence.get_path_name())
         try:
             unreal.EditorAssetLibrary.save_loaded_asset(sequence)
         except Exception:
             pass
-        map_path = "/Game/AgentViewer/Maps/AVMRQMap"
+        map_path = temp_map
         map_saved = False
         try:
-            world = ues.get_editor_world() if hasattr(ues, "get_editor_world") else None
-            if world is None:
-                world = unreal.EditorLevelLibrary.get_editor_world()
-            map_saved = bool(unreal.EditorLoadingAndSavingUtils.save_map(world, map_path))
+            if state.get("early_map_saved") or unreal.EditorAssetLibrary.does_asset_exist(map_path):
+                map_saved = True
+            else:
+                world = ues.get_editor_world() if hasattr(ues, "get_editor_world") else None
+                if world is None:
+                    world = unreal.EditorLevelLibrary.get_editor_world()
+                world_package = _package_path(world.get_path_name())
+                if world_package == _package_path(map_path):
+                    map_saved = bool(unreal.EditorLoadingAndSavingUtils.save_current_level())
+                else:
+                    map_saved = bool(unreal.EditorLoadingAndSavingUtils.save_map(world, map_path))
+                    if not map_saved:
+                        try:
+                            map_saved = bool(unreal.EditorLoadingAndSavingUtils.save_current_level())
+                        except Exception:
+                            map_saved = False
         except Exception:
             try:
                 map_saved = bool(unreal.EditorLoadingAndSavingUtils.save_current_level())
@@ -1641,6 +1809,11 @@ def _run_mrq(unreal, request: dict, report: dict, report_path: str, started: flo
     def tick(_dt) -> None:
         state["frame"] += 1
         try:
+            cancel_file = os.environ.get("AGENTVIEWER_CANCEL_FILE", "")
+            if cancel_file and os.path.exists(cancel_file):
+                state["warnings"].append("render cancelled")
+                finish()
+                return
             if state["frame"] == 3:
                 try:
                     setup_mrq()
@@ -1782,6 +1955,8 @@ def main() -> int:
         return 2
     started = time.perf_counter()
     deferred = False
+    keep_open = os.environ.get("AGENTVIEWER_KEEP_EDITOR_OPEN", "").lower() in ("1", "true", "yes")
+    request = None
     report = {
         "ok": False,
         "backend": "ue",
@@ -1802,6 +1977,7 @@ def main() -> int:
 
         with open(request_path, encoding="utf-8") as handle:
             request = json.load(handle)
+        keep_open = keep_open or _keep_editor_open(request)
         if request.get("mode") in ("play", "mrq"):
             if request.get("mode") == "mrq":
                 _run_mrq(unreal, request, report, report_path, started)
@@ -1865,13 +2041,15 @@ def main() -> int:
                 _write_report(report_path, report)
             except Exception:
                 pass
-            try:
-                import unreal
+            if not keep_open:
+                try:
+                    import unreal
 
-                unreal.SystemLibrary.quit_editor()
-            except Exception:
-                pass
+                    unreal.SystemLibrary.quit_editor()
+                except Exception:
+                    pass
     return 0
 
 
-main()
+if os.environ.get("AGENTVIEWER_BRIDGE_NO_AUTORUN", "").lower() not in ("1", "true", "yes"):
+    main()

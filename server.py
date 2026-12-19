@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from agentviewer import __version__, apps as app_hub, douyin, works
+from agentviewer import __version__, apps as app_hub, douyin, persistent_ue, works
 from agentviewer.env import load_dotenv
 from agentviewer.backends import ue_adapter
 from agentviewer.generator import GenerationError, generate_project, llm_status
@@ -40,6 +40,7 @@ PROJECTS_DIR = ROOT / "projects"
 EXAMPLES_DIR = ROOT / "ir" / "examples"
 EXPORT_DIR = PROJECTS_DIR / "export"
 WORKS_DIR = ROOT / "works"
+HISTORY_DIR = PROJECTS_DIR / ".history"
 
 PROJECT_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MAX_BODY = 8 * 1024 * 1024
@@ -126,6 +127,52 @@ def stamp_project_version(project: dict) -> dict:
     return project
 
 
+def backup_project(project_id: str, keep: int = 20) -> str | None:
+    """Snapshot the current project JSON before overwriting it."""
+    target = project_path(project_id)
+    if not target.is_file():
+        return None
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        version = int((data.get("meta") or {}).get("version") or 0)
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        version = 0
+    directory = HISTORY_DIR / project_id
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        name = f"v{version:06d}-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}.json"
+        shutil.copyfile(target, directory / name)
+        backups = sorted(directory.glob("v*.json"), key=lambda path: path.name, reverse=True)
+        for old in backups[keep:]:
+            old.unlink(missing_ok=True)
+        return name
+    except OSError:
+        return None
+
+
+def list_project_backups(project_id: str) -> list[dict]:
+    directory = HISTORY_DIR / project_id
+    if not directory.is_dir():
+        return []
+    items = []
+    for path in sorted(directory.glob("v*.json"), key=lambda item: item.name, reverse=True):
+        match = re.match(r"^v(\d+)-", path.name)
+        version = int(match.group(1)) if match else 0
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        items.append(
+            {
+                "backupId": path.name,
+                "version": version,
+                "size": stat.st_size,
+                "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(stat.st_mtime)),
+            }
+        )
+    return items
+
+
 def cleanup_runs(keep: int = 8, project_id: str | None = None, export_root: Path | None = None) -> dict:
     root = export_root or EXPORT_DIR
     keep = max(1, int(keep))
@@ -189,6 +236,59 @@ def latest_report_for(project_id: str, require_video: bool = False) -> dict | No
     return None
 
 
+def _run_ue_scenario(
+    project: dict,
+    *,
+    seed: int = 1,
+    capture: bool = False,
+    mode: str = "play",
+    video: bool = True,
+    quality: str = "high",
+    fps: int = 30,
+    aspect: str = "16:9",
+    watermark: str = "",
+    audio: str = "none",
+    webm: bool = False,
+    duration: float = 4.0,
+    timeout: float | None = None,
+    cancel_cb=None,
+) -> dict:
+    if mode in ("play", "mrq"):
+        persistent = persistent_ue.run_scenario_persistent(
+            project,
+            seed=seed,
+            capture=capture,
+            mode=mode,
+            video=video,
+            quality=quality,
+            fps=fps,
+            aspect=aspect,
+            watermark=watermark,
+            audio=audio,
+            webm=webm,
+            duration=duration,
+            timeout=float(timeout or 900.0),
+            cancel_cb=cancel_cb,
+        )
+        if persistent is not None:
+            return persistent
+    return ue_adapter.run_scenario(
+        project,
+        seed=seed,
+        capture=capture,
+        mode=mode,
+        video=video,
+        quality=quality,
+        fps=fps,
+        aspect=aspect,
+        watermark=watermark,
+        audio=audio,
+        webm=webm,
+        duration=duration,
+        timeout=timeout,
+    )
+
+
 def execute_workflow(body: dict, phase_cb=None, cancel_cb=None) -> dict:
     description = str(body.get("description") or "").strip()
     if phase_cb:
@@ -219,6 +319,7 @@ def execute_workflow(body: dict, phase_cb=None, cancel_cb=None) -> dict:
     }
     stamp_project_version(generated)
     project_id = generated["meta"]["id"]
+    backup_project(project_id)
     project_path(project_id).write_text(
         json.dumps(generated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -237,8 +338,9 @@ def execute_workflow(body: dict, phase_cb=None, cancel_cb=None) -> dict:
     if config is not None and config.available()[0]:
         if phase_cb:
             phase_cb(f"UE 模拟与录制（画质 {body.get('quality') or 'high'}，约 20–60 秒）")
-        report = ue_adapter.run_scenario(
+        report = _run_ue_scenario(
             generated,
+            cancel_cb=cancel_cb,
             mode="mrq" if str(body.get("renderMode") or "").lower() == "mrq" else "play",
             quality=str(body.get("quality") or "high"),
             video=bool(body.get("video", True)),
@@ -283,8 +385,9 @@ def execute_run(body: dict, cancel_cb=None) -> dict:
         }
     registry = Registry.load()
     if backend == "ue":
-        report = ue_adapter.run_scenario(
+        report = _run_ue_scenario(
             project,
+            cancel_cb=cancel_cb,
             seed=seed,
             capture=bool(body.get("capture")),
             mode=mode,
@@ -599,6 +702,30 @@ class Handler(BaseHTTPRequestHandler):
             project.setdefault("meta", {}).setdefault("version", 0)
             self._json(200, {"ok": True, "project": project})
             return
+        if path == "/api/project/history":
+            project_id = (query.get("id") or [""])[0]
+            if not PROJECT_ID.match(project_id):
+                self._error(400, "invalid project id")
+                return
+            current_version = 0
+            target = project_path(project_id)
+            if target.is_file():
+                try:
+                    current_version = int(
+                        (json.loads(target.read_text(encoding="utf-8")).get("meta") or {}).get("version") or 0
+                    )
+                except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                    current_version = 0
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "id": project_id,
+                    "currentVersion": current_version,
+                    "backups": list_project_backups(project_id),
+                },
+            )
+            return
         if path == "/api/example":
             name = (query.get("id") or [""])[0]
             target = EXAMPLES_DIR / f"{name}.json"
@@ -826,6 +953,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         project["meta"]["version"] = current_version + 1
         project["meta"]["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        backup_project(str(meta_id))
         project_path(str(meta_id)).write_text(
             json.dumps(project, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
@@ -870,6 +998,7 @@ class Handler(BaseHTTPRequestHandler):
             target.unlink()
             shutil.rmtree(EXPORT_DIR / project_id, ignore_errors=True)
             shutil.rmtree(PROJECTS_DIR / "baselines" / project_id, ignore_errors=True)
+            shutil.rmtree(HISTORY_DIR / project_id, ignore_errors=True)
         except OSError as exc:
             self._error(500, f"delete failed: {exc}")
             return
@@ -902,6 +1031,70 @@ class Handler(BaseHTTPRequestHandler):
                     "work": manifest,
                     "shareUrl": f"/s/{work_id}",
                     "zipUrl": f"/api/work/share?id={work_id}",
+                },
+            )
+            return
+        if parsed.path == "/api/project/restore":
+            project_id = str(body.get("id") or "")
+            if not PROJECT_ID.match(project_id):
+                self._error(400, "invalid project id")
+                return
+            directory = HISTORY_DIR / project_id
+            backup_id = str(body.get("backupId") or "").strip()
+            target_backup = None
+            if backup_id:
+                if "/" in backup_id or "\\" in backup_id or not backup_id.startswith("v") or not backup_id.endswith(".json"):
+                    self._error(400, "invalid backup id")
+                    return
+                candidate = directory / backup_id
+                if candidate.is_file():
+                    target_backup = candidate
+            elif body.get("version") is not None:
+                try:
+                    wanted = int(body.get("version"))
+                except (TypeError, ValueError):
+                    wanted = None
+                for item in list_project_backups(project_id):
+                    if item["version"] == wanted:
+                        target_backup = directory / item["backupId"]
+                        break
+            else:
+                items = list_project_backups(project_id)
+                if items:
+                    target_backup = directory / items[0]["backupId"]
+            if target_backup is None or not target_backup.is_file():
+                self._error(404, "project backup not found")
+                return
+            try:
+                restored = json.loads(target_backup.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                self._error(500, f"cannot read project backup: {exc}")
+                return
+            if not isinstance(restored, dict):
+                self._error(500, "project backup is not an object")
+                return
+            restored.setdefault("meta", {})["id"] = project_id
+            current_version = 0
+            target = project_path(project_id)
+            if target.is_file():
+                try:
+                    current_version = int(
+                        (json.loads(target.read_text(encoding="utf-8")).get("meta") or {}).get("version") or 0
+                    )
+                except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                    current_version = 0
+            backup_project(project_id)
+            restored["meta"]["version"] = current_version + 1
+            restored["meta"]["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            target.write_text(json.dumps(restored, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "id": project_id,
+                    "version": restored["meta"]["version"],
+                    "restoredFrom": target_backup.name,
+                    "project": restored,
                 },
             )
             return
@@ -959,6 +1152,7 @@ class Handler(BaseHTTPRequestHandler):
                         previous = 0
                 project["meta"]["version"] = previous + 1
                 project["meta"]["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                backup_project(project_id)
                 target.write_text(json.dumps(project, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                 version = project["meta"]["version"]
             try:
@@ -1044,6 +1238,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._error(400, str(exc))
                 return
             project_id = generated["meta"]["id"]
+            backup_project(project_id)
             project_path(project_id).write_text(
                 json.dumps(generated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
             )

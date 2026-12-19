@@ -170,6 +170,7 @@ aside h2.mt { margin-top: 18px; }
 .douyin-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .douyin-actions a, .douyin-actions button { font-size: 12px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); text-decoration: none; background: var(--panel); cursor: pointer; }
 .douyin-actions a:hover, .douyin-actions button:hover { border-color: var(--accent); }
+.app-status { margin-top: 8px; font-size: 11px; line-height: 1.5; color: var(--muted); }
 #stage { border-left: 1px solid var(--line); background: var(--panel); padding: 12px; overflow: auto; min-width: 0; }
 #stage h3 { font-size: 13px; margin: 0 0 8px; color: var(--muted); font-weight: 600; }
 #stage video { width: 100%; border-radius: 6px; background: #000; display: block; margin-bottom: 8px; }

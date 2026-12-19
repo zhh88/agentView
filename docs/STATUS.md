@@ -13,9 +13,17 @@
   媒体 Range 传输、作品工程回载。
 - 抖音分享包：一键渲染/复用 9:16 竖屏、发布作品、自动生成成片（标题/需求字幕/片尾卡）、
   封面、发布文案（标题/正文/话题/口播）、作品页链接与 `douyin_share.zip`。
-- DSH/持久化应用：`dsh-plugin/agentviewer-apps`（12 个工具，DSH Host bundle）、
+- DSH/持久化应用：`dsh-plugin/agentviewer-apps`（14 个工具，DSH Host bundle）、
   `ue_plugin/AgentViewerUE`（常驻 UE Editor HTTP 桥）、通用 `/api/apps` 驱动层与
   `apps.json` 配置；剪映等应用通过同一协议扩展。
+- 持久化渲染：UE 插件 `render.start/render.status` 在已打开编辑器内运行 PIE/MRQ
+  （复用 bridge.py），不再为渲染启动新 UE 进程；渲染后恢复 AV_ 场景；离线回退批量渲染。
+- 持久化 MRQ 临时资产隔离/清理：`AVMRQ_<runId>` 临时地图 + `AVSeq_<runId>` 序列，
+  渲染后恢复已保存原地图并删除临时资产，启动前清理历史临时资产。
+- 插件双形态：Python/Content 形态 + 可编译 C++ Editor 模块 overlay（共享 Python bridge）。
+- UE 自动化冒烟：`tools/ue_persistent_smoke.py` + self-hosted `ue-smoke.yml`。
+- 审批/回滚：DSH `tools/pre-execute` 对危险操作返回 `ask`；项目自动备份最近 20 版，
+  `agentviewer_project_history/restore_project` 可回滚；UE 操作用编辑器事务支持 Ctrl+Z。
 - 工程化：`tools/preflight.py`、`.env.example`、`agentviewer/env.py`、GitHub Actions CI。
 
 ## 当前边界
@@ -25,7 +33,7 @@
 - LLM 输出仍以规则校验+几何归一化兜底；未做 JSON Schema 工具调用与自动修复重试。
 - 节点图 `action.verb` 偏语义标签，实际物理主要由 UE 场景与固定物理规则驱动。
 - 分享页面向本地/离线；未做账号、公网托管、鉴权与云端渲染队列。
-- 浏览器交互无自动化 E2E（接口/UE/单元测试为主）。
+- 浏览器交互无自动化 E2E（接口/UE/单元测试为主）；DSH 审批的实际 UI 交互仍需在 Web 会话中人工确认。
 
 ## 下一步建议
 

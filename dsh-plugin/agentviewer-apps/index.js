@@ -202,6 +202,39 @@ export function apply(ctx, rawConfig = {}) {
     }
   }
 
+  const requireApproval = rawConfig.requireApproval !== false;
+  const dangerousAppActions = new Set(['scene.apply', 'scene.clear', 'actor.delete', 'world.save', 'world.save_as', 'render.start', 'render.cancel', 'assets.cleanup']);
+  function approvalDecision(exec) {
+    if (!requireApproval) return null;
+    const name = String(exec?.name || '');
+    if (!name.startsWith('agentviewer_')) return null;
+    const args = exec?.arguments && typeof exec.arguments === 'object' ? exec.arguments : {};
+    if (name === 'agentviewer_save_project') {
+      const id = args.project?.meta?.id || '?';
+      return { kind: 'ask', reason: `agentViewer：将保存并覆盖项目 ${id} 的 IR（旧版本会备份到项目历史，可用 agentviewer_restore_project 回滚）。是否允许？` };
+    }
+    if (name === 'agentviewer_apply_scene') {
+      return { kind: 'ask', reason: `agentViewer：将把场景 IR 应用到应用 "${args.app || 'ue'}"，替换当前关卡中所有 AV_ 前缀 Actor（可用编辑器撤销或重新应用回滚）。是否允许？` };
+    }
+    if (name === 'agentviewer_restore_project') {
+      return { kind: 'ask', reason: `agentViewer：将把项目 ${args.id || '?'} 恢复到历史备份版本并生成新版本号。是否允许？` };
+    }
+    if (name === 'agentviewer_render' || name === 'agentviewer_douyin') {
+      return { kind: 'ask', reason: 'agentViewer：将启动渲染/分享包任务；持久化 UE 在线时会占用已打开编辑器并临时重建场景。是否允许？' };
+    }
+    if (name === 'agentviewer_app_invoke' && dangerousAppActions.has(String(args.action || ''))) {
+      return { kind: 'ask', reason: `agentViewer：将对应用 "${args.app || 'ue'}" 执行 "${args.action}"，可能清除/修改当前编辑器内容。是否允许？` };
+    }
+    return null;
+  }
+  if (requireApproval && typeof ctx.on === 'function') {
+    ctx.on('tools/pre-execute', async (exec, next) => {
+      const decision = approvalDecision(exec);
+      if (decision) return decision;
+      return next();
+    });
+  }
+
   registerTool(
     'agentviewer_apps',
     'List agentViewer application drivers (Unreal Engine now; future editors such as CapCut), their online status, capabilities and batch render fallback. Call this before targeting an application.',
@@ -289,7 +322,7 @@ export function apply(ctx, rawConfig = {}) {
 
   registerTool(
     'agentviewer_save_project',
-    'Save a complete agentViewer project IR. Pass the project object (usually read with agentviewer_get_project, then edited). IMPORTANT: pass baseVersion (or rely on project.meta.version) so a stale page cannot silently overwrite a newer project; conflicts return code E_PROJECT_CONFLICT.',
+    'Save a complete agentViewer project IR. Pass the project object (usually read with agentviewer_get_project, then edited). IMPORTANT: pass baseVersion (or rely on project.meta.version) so a stale page cannot silently overwrite a newer project; conflicts return code E_PROJECT_CONFLICT. The previous version is backed up automatically; use agentviewer_project_history and agentviewer_restore_project to roll back. This is an approval-gated write.',
     params(
       {
         project: { type: 'object', additionalProperties: true, description: 'Complete project IR object.' },
@@ -318,7 +351,7 @@ export function apply(ctx, rawConfig = {}) {
 
   registerTool(
     'agentviewer_apply_scene',
-    'Apply a project IR to a persistent application driver (default app "ue"). With the UE editor plugin running, this replaces only AgentViewer AV_ actors in the current level and returns the resulting actor summary; it does not launch UE. Prefer projectId for an existing project, or pass an edited project object with save:true to persist it first. Check agentviewer_apps if the bridge is offline.',
+    'Apply a project IR to a persistent application driver (default app "ue"). With the UE editor plugin running, this replaces only AgentViewer AV_ actors in the current level and returns the resulting actor summary; it does not launch UE. Prefer projectId for an existing project, or pass an edited project object with save:true to persist it first. Check agentviewer_apps if the bridge is offline. This is an approval-gated write; the UE plugin wraps operations in editor transactions so Ctrl+Z can undo.',
     params({
       app: { type: 'string', description: 'Application id, default "ue".' },
       projectId: { type: 'string', description: 'Existing agentViewer project id.' },
@@ -556,6 +589,50 @@ export function apply(ctx, rawConfig = {}) {
           duration: work.render?.videoSeconds,
           hasDouyin: !!work.douyin,
         })),
+      };
+    }
+  );
+
+  registerTool(
+    'agentviewer_project_history',
+    'List the automatic backup history of an agentViewer project (newest first). Every project save/restore keeps up to 20 previous versions, so a bad Agent edit can be rolled back.',
+    params({ id: { type: 'string', description: 'Project id.' } }, ['id']),
+    async (args, exec) => {
+      const data = await apiCall('GET', `/api/project/history?id=${encodeURIComponent(String(args.id))}`, undefined, exec, 5000);
+      return {
+        id: data.id,
+        currentVersion: data.currentVersion,
+        backups: (data.backups || []).map((item) => ({
+          backupId: item.backupId,
+          version: item.version,
+          createdAt: item.createdAt,
+        })),
+      };
+    }
+  );
+
+  registerTool(
+    'agentviewer_restore_project',
+    'Restore an agentViewer project from its backup history. Pass backupId from agentviewer_project_history, or version, or omit both to restore the newest backup. The current version is backed up and the restored project gets a new version number; this is an approval-gated write.',
+    params(
+      {
+        id: { type: 'string', description: 'Project id.' },
+        backupId: { type: 'string', description: 'Backup filename/id from project history.' },
+        version: { type: 'integer', description: 'Restore the newest backup with this project version.' },
+      },
+      ['id']
+    ),
+    async (args, exec) => {
+      const body = { id: String(args.id) };
+      if (args.backupId) body.backupId = String(args.backupId);
+      if (Number.isInteger(args.version)) body.version = args.version;
+      const data = await apiCall('POST', '/api/project/restore', body, exec, 30000);
+      return {
+        ok: true,
+        id: data.id,
+        version: data.version,
+        restoredFrom: data.restoredFrom,
+        name: data.project?.meta?.name,
       };
     }
   );

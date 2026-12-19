@@ -18,10 +18,13 @@ import json
 import os
 import queue
 import re
+import sys
 import threading
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from contextlib import contextmanager
 
 try:
     import unreal
@@ -30,6 +33,7 @@ except Exception:  # allows unit tests / HTTP contract tests outside UE
 
 BRIDGE_VERSION = "0.1.0"
 LABEL_PREFIX = "AV_"
+os.environ.setdefault("AGENTVIEWER_BRIDGE_NO_AUTORUN", "1")
 ACTIONS = {
     "state.get": "Return current map and AgentViewer-created actors.",
     "scene.apply": "Clear AgentViewer actors, then apply scene IR to the current level.",
@@ -40,7 +44,28 @@ ACTIONS = {
     "actor.set_physics": "Set dynamic physics properties on an AgentViewer mesh actor.",
     "actor.delete": "Delete one AgentViewer actor.",
     "world.save": "Save the current level.",
+    "world.save_as": "Save the current level to a /Game/ map asset path.",
+    "render.start": "Run a PIE/MRQ render inside this persistent editor using agentViewer's bridge.",
+    "render.status": "Report the persistent editor render state.",
+    "assets.cleanup": "Delete stale AgentViewer MRQ temp maps and sequence assets (keeps the current map).",
 }
+_RENDER = None
+_ENGINE = None
+_RENDER_GEN = 0
+
+
+@contextmanager
+def _transaction(label):
+    if unreal is None:
+        yield
+        return
+    try:
+        transaction = unreal.ScopedEditorTransaction(label)
+    except Exception:
+        yield
+        return
+    with transaction:
+        yield
 
 
 def _vec(values, default=(0.0, 0.0, 0.0)):
@@ -301,6 +326,140 @@ def _spawn_prim(prim, warnings):
     return actor
 
 
+def _apply_physics_material(component, physics, warnings):
+    friction = physics.get("friction")
+    restitution = physics.get("restitution")
+    if friction is None and restitution is None:
+        return
+    safe = re.sub(r"[^A-Za-z0-9_]", "_", f"PM_{friction}_{restitution}")
+    asset_path = f"/Game/AgentViewer/{safe}"
+    try:
+        material = unreal.EditorAssetLibrary.load_asset(asset_path)
+        if material is None:
+            for base_asset in (
+                "/Engine/PhysicalMaterials/DefaultPhysicalMaterial",
+                "/Engine/EngineMaterials/DefaultPhysicalMaterial",
+                "/Engine/PhysicsMaterials/DefaultPhysicalMaterial",
+            ):
+                base = unreal.EditorAssetLibrary.load_asset(base_asset)
+                if base is not None:
+                    material = unreal.EditorAssetLibrary.duplicate_asset(base_asset, asset_path)
+                    break
+        if material is None:
+            material = unreal.PhysicalMaterial()
+        if friction is not None:
+            material.set_editor_property("friction", float(friction))
+        if restitution is not None:
+            material.set_editor_property("restitution", float(restitution))
+        applied = False
+        setter = getattr(component, "set_phys_material_override", None)
+        if callable(setter):
+            try:
+                setter(material)
+                applied = True
+            except Exception:
+                pass
+        if not applied:
+            for prop in ("physics_material_override", "phys_material_override"):
+                try:
+                    component.set_editor_property(prop, material)
+                    applied = True
+                    break
+                except Exception:
+                    continue
+        if not applied:
+            warnings.append("physics material failed: no override property")
+    except Exception as exc:
+        warnings.append(f"physics material failed: {exc}")
+
+
+def _apply_lighting(project, warnings):
+    presets = {
+        "outdoor": {"sun": 10.0, "sky": 1.5, "pitch": -40.0, "yaw": 30.0, "color": (1.0, 0.98, 0.94)},
+        "studio": {"sun": 14.0, "sky": 1.0, "pitch": -55.0, "yaw": 45.0, "color": (1.0, 1.0, 1.0)},
+        "night": {"sun": 1.5, "sky": 0.5, "pitch": -30.0, "yaw": 20.0, "color": (0.55, 0.65, 1.0)},
+        "sunset": {"sun": 9.0, "sky": 1.0, "pitch": -12.0, "yaw": 25.0, "color": (1.0, 0.55, 0.3)},
+    }
+    name = str((project.get("lighting") or {}).get("preset") or "outdoor").lower()
+    light = presets.get(name, presets["outdoor"])
+    subsystem = _subsystem()
+    try:
+        sun = subsystem.spawn_actor_from_class(
+            unreal.DirectionalLight,
+            unreal.Vector(800, -800, 1600),
+            unreal.Rotator(0.0, light["pitch"], light["yaw"]),
+        )
+        sun.set_actor_label(_label("LightingSun"))
+        component = sun.get_editor_property("light_component")
+        component.set_editor_property("intensity", light["sun"])
+        try:
+            r, g, b = light["color"]
+            component.set_editor_property("light_color", unreal.Color(int(r * 255), int(g * 255), int(b * 255), 255))
+        except Exception:
+            pass
+    except Exception as exc:
+        warnings.append(f"lighting sun failed: {exc}")
+    try:
+        sky = subsystem.spawn_actor_from_class(unreal.SkyLight, unreal.Vector(0, 0, 0))
+        sky.set_actor_label(_label("LightingSky"))
+        try:
+            sky.get_editor_property("light_component").set_editor_property("intensity", light["sky"])
+        except Exception:
+            pass
+        atmosphere = subsystem.spawn_actor_from_class(unreal.SkyAtmosphere, unreal.Vector(0, 0, 0))
+        atmosphere.set_actor_label(_label("LightingSkyAtmosphere"))
+    except Exception as exc:
+        warnings.append(f"lighting sky failed: {exc}")
+
+
+def _apply_constraint(cfg, warnings):
+    actor1 = _find_actor(str(cfg.get("actor1") or ""))
+    actor2 = _find_actor(str(cfg.get("actor2") or ""))
+    if actor1 is None or actor2 is None:
+        warnings.append("constraint failed: missing actor")
+        return
+    location = _vec(cfg.get("location"), (0.0, 0.0, 0.0))
+    actor = _subsystem().spawn_actor_from_class(unreal.PhysicsConstraintActor, unreal.Vector(*location))
+    try:
+        actor.set_actor_label(_label("Constraint_" + str(cfg.get("actor1") or "") + "_" + str(cfg.get("actor2") or "")))
+    except Exception:
+        pass
+    component = None
+    getter = getattr(actor, "get_constraint_comp", None)
+    if callable(getter):
+        component = getter()
+    if component is None:
+        try:
+            component = actor.get_editor_property("constraint_comp")
+        except Exception:
+            component = None
+    if component is None:
+        warnings.append("constraint failed: no constraint component")
+        return
+    component.set_constrained_components(actor1.static_mesh_component, "", actor2.static_mesh_component, "")
+    linear_cls = getattr(unreal, "LinearConstraintMotion", None)
+    angular_cls = getattr(unreal, "AngularConstraintMotion", None)
+    locked = None
+    for enum_name in ("LOCKED", "LCM_LOCKED", "LOCKED_MOTION"):
+        if linear_cls is not None:
+            locked = getattr(linear_cls, enum_name, None)
+        if locked is not None:
+            break
+    limited = None
+    for enum_name in ("LIMITED", "ACM_LIMITED", "LIMITED_MOTION"):
+        if angular_cls is not None:
+            limited = getattr(angular_cls, enum_name, None)
+        if limited is not None:
+            break
+    if locked is not None:
+        for method_name in ("set_linear_x_limit", "set_linear_y_limit", "set_linear_z_limit"):
+            getattr(component, method_name)(locked, 0.0)
+    if limited is not None:
+        component.set_angular_swing1_limit(limited, float(cfg.get("swingLimit", 60.0)))
+        component.set_angular_swing2_limit(limited, 10.0)
+        component.set_angular_twist_limit(limited, 10.0)
+
+
 def _apply_project(project):
     warnings = []
     prims = (project.get("scene") or {}).get("prims") or []
@@ -312,11 +471,27 @@ def _apply_project(project):
             continue
         try:
             _spawn_prim(prim, warnings)
+            physics = prim.get("physics") or {}
+            if isinstance(physics, dict) and (physics.get("friction") is not None or physics.get("restitution") is not None):
+                actor = _find_actor(str(prim.get("name") or prim.get("id") or "prim"))
+                if actor is not None:
+                    try:
+                        _apply_physics_material(actor.static_mesh_component, physics, warnings)
+                    except Exception as exc:
+                        warnings.append(f"physics material {prim.get('name') or prim.get('id')} failed: {exc}")
         except Exception as exc:
             warnings.append(f"spawn {prim.get('name') or prim.get('id')} failed: {exc}")
     constraints = project.get("constraints") or []
-    if constraints:
-        warnings.append("persistent bridge currently applies scene prims; constraint setup uses the render pipeline")
+    for constraint in constraints:
+        if isinstance(constraint, dict):
+            try:
+                _apply_constraint(constraint, warnings)
+            except Exception as exc:
+                warnings.append(f"constraint failed: {exc}")
+    try:
+        _apply_lighting(project, warnings)
+    except Exception as exc:
+        warnings.append(f"lighting setup failed: {exc}")
     return {
         "requested": len(prims),
         "spawned": len(_av_actors()),
@@ -342,6 +517,159 @@ def _invoke_actor_transform(arguments):
     return _actor_summary(actor)
 
 
+def _start_persistent_render(arguments):
+    global _RENDER, _RENDER_GEN
+    if unreal is None:
+        raise RuntimeError("unreal module unavailable")
+    request_path = str(arguments.get("requestPath") or "")
+    report_path = str(arguments.get("reportPath") or "")
+    root = str(arguments.get("root") or "")
+    run_dir = str(arguments.get("runDir") or "")
+    if not request_path or not report_path or not root or not run_dir:
+        raise ValueError("render.start requires requestPath, reportPath, root, runDir")
+    root_path = Path(root).resolve()
+    for value in (request_path, report_path, run_dir):
+        candidate = Path(value).resolve()
+        if root_path not in candidate.parents:
+            raise ValueError("render paths must be inside the agentViewer root")
+    if not Path(request_path).is_file():
+        raise ValueError("render request.json not found")
+    now = time.time()
+    if _RENDER:
+        previous_report = Path(str((_RENDER or {}).get("reportPath") or ""))
+        if not previous_report.is_file() and now - float((_RENDER or {}).get("startedAt") or 0) < 900:
+            raise RuntimeError("an editor render is already running")
+    try:
+        request_payload = json.loads(Path(request_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot read render request: {exc}")
+    if not isinstance(request_payload, dict):
+        raise ValueError("render request must be a JSON object")
+    request_payload["keepEditorOpen"] = True
+    Path(request_path).write_text(json.dumps(request_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # The render bridge owns the scene while a job is running; clear our
+    # persistent AV_ actors so the render scene is not duplicated.
+    _clear_av()
+    os.environ["AGENTVIEWER_BRIDGE_NO_AUTORUN"] = "1"
+    os.environ["AGENTVIEWER_KEEP_EDITOR_OPEN"] = "1"
+    os.environ["AGENTVIEWER_REQUEST"] = request_path
+    os.environ["AGENTVIEWER_REPORT"] = report_path
+    os.environ["AGENTVIEWER_ROOT"] = root
+    os.environ["AGENTVIEWER_RUN_DIR"] = run_dir
+    os.environ["AGENTVIEWER_AUDIO_DIR"] = str(arguments.get("audioDir") or "")
+    os.environ["AGENTVIEWER_CANCEL_FILE"] = str(arguments.get("cancelFile") or "")
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    try:
+        import importlib
+
+        bridge = importlib.import_module("agentviewer.backends.ue.bridge")
+    except Exception as exc:
+        raise RuntimeError(f"cannot import agentViewer bridge: {exc}")
+    before = Path(report_path)
+    before_mtime = before.stat().st_mtime if before.is_file() else 0.0
+    try:
+        bridge.main()
+    except Exception as exc:
+        raise RuntimeError(f"bridge failed to start: {exc}")
+    _RENDER = {
+        "requestPath": request_path,
+        "reportPath": report_path,
+        "runDir": run_dir,
+        "runId": arguments.get("runId") or request_payload.get("runId") or "",
+        "startedAt": now,
+        "previousReportMtime": before_mtime,
+    }
+    _RENDER_GEN += 1
+    generation = _RENDER_GEN
+    try:
+        threading.Thread(
+            target=_restore_scene_after_render,
+            args=(report_path, request_payload.get("project"), before_mtime, generation),
+            name="AgentViewerSceneRestore",
+            daemon=True,
+        ).start()
+    except Exception:
+        pass
+    return {
+        "started": True,
+        "runId": _RENDER["runId"],
+        "reportPath": report_path,
+        "runDir": run_dir,
+        "editorPid": os.getpid(),
+    }
+
+
+def _restore_scene_after_render(report_path, project, previous_mtime, generation):
+    """After the render bridge removes its temporary actors, restore the AV_ scene."""
+    report = Path(report_path)
+    deadline = time.time() + 900.0
+    while time.time() < deadline:
+        try:
+            if report.is_file() and (not previous_mtime or report.stat().st_mtime > previous_mtime):
+                break
+        except OSError:
+            pass
+        time.sleep(0.5)
+    else:
+        return
+    time.sleep(0.8)
+    engine = _ENGINE
+    if engine is None or _RENDER_GEN != generation or not isinstance(project, dict):
+        return
+    try:
+        engine.call("scene.apply", {"project": project}, timeout=60.0)
+    except Exception as exc:
+        try:
+            unreal.log_error(f"[AgentViewerUE] scene restore after render failed: {exc}")
+        except Exception:
+            pass
+    try:
+        engine.call("assets.cleanup", {}, timeout=30.0)
+    except Exception:
+        pass
+
+
+def _render_status():
+    if not _RENDER:
+        return {"active": False}
+    report_path = Path(str(_RENDER.get("reportPath") or ""))
+    return {
+        "active": True,
+        "runId": _RENDER.get("runId"),
+        "reportPath": str(report_path),
+        "reportExists": report_path.is_file(),
+        "elapsedSeconds": round(time.time() - float(_RENDER.get("startedAt") or time.time()), 1),
+    }
+
+
+def _cleanup_mrq_assets():
+    current = ""
+    try:
+        world = unreal.EditorLevelLibrary.get_editor_world()
+        if world is not None:
+            current = str(world.get_path_name()).split(".")[0]
+    except Exception:
+        current = ""
+    removed = []
+    try:
+        assets = unreal.EditorAssetLibrary.list_assets("/Game/AgentViewer", recursive=True, include_folder=False)
+    except Exception:
+        assets = []
+    for raw in assets:
+        package = str(raw).split(".")[0]
+        if not package or package == current:
+            continue
+        if "/Maps/AVMRQ" not in package and "/AVSeq_" not in package:
+            continue
+        try:
+            if unreal.EditorAssetLibrary.delete_asset(package):
+                removed.append(package)
+        except Exception:
+            continue
+    return {"removed": removed, "currentMap": current}
+
+
 def dispatch(action, arguments):
     if unreal is None:
         raise RuntimeError("unreal module unavailable")
@@ -349,13 +677,15 @@ def dispatch(action, arguments):
     if action == "state.get":
         return _state()
     if action == "scene.clear":
-        removed = _clear_av()
+        with _transaction("AgentViewer: clear scene"):
+            removed = _clear_av()
         return {"removed": removed, "state": _state()}
     if action == "scene.apply":
         project = arguments.get("project")
         if not isinstance(project, dict):
             raise ValueError("scene.apply requires project")
-        return _apply_project(project)
+        with _transaction("AgentViewer: apply scene"):
+            return _apply_project(project)
     if action == "actor.spawn":
         warnings = []
         name = str(arguments.get("name") or "prim")
@@ -372,29 +702,34 @@ def dispatch(action, arguments):
             "material": arguments.get("material") or {},
             "physics": arguments.get("physics") or {},
         }
-        actor = _spawn_prim(prim, warnings)
+        with _transaction("AgentViewer: spawn actor"):
+            actor = _spawn_prim(prim, warnings)
         return {"actor": _actor_summary(actor), "warnings": warnings}
     if action == "actor.set_transform":
-        return _invoke_actor_transform(arguments)
+        with _transaction("AgentViewer: set transform"):
+            return _invoke_actor_transform(arguments)
     if action == "actor.set_material":
         actor = _find_actor(arguments.get("name") or arguments.get("label") or "")
         if actor is None:
             raise ValueError("AgentViewer actor not found")
         warnings = []
-        _apply_material(actor, arguments.get("material") or {}, warnings)
+        with _transaction("AgentViewer: set material"):
+            _apply_material(actor, arguments.get("material") or {}, warnings)
         return {"actor": _actor_summary(actor), "warnings": warnings}
     if action == "actor.set_physics":
         actor = _find_actor(arguments.get("name") or arguments.get("label") or "")
         if actor is None:
             raise ValueError("AgentViewer actor not found")
         warnings = []
-        _set_physics(actor.static_mesh_component, arguments.get("physics") or {}, warnings)
+        with _transaction("AgentViewer: set physics"):
+            _set_physics(actor.static_mesh_component, arguments.get("physics") or {}, warnings)
         return {"actor": _actor_summary(actor), "warnings": warnings}
     if action == "actor.delete":
         actor = _find_actor(arguments.get("name") or arguments.get("label") or "")
         if actor is None:
             raise ValueError("AgentViewer actor not found")
-        _subsystem().destroy_actor(actor)
+        with _transaction("AgentViewer: delete actor"):
+            _subsystem().destroy_actor(actor)
         return {"deleted": True, "state": _state()}
     if action == "world.save":
         saved = False
@@ -406,6 +741,21 @@ def dispatch(action, arguments):
             except Exception:
                 saved = False
         return {"saved": saved, "state": _state()}
+    if action == "world.save_as":
+        path = str(arguments.get("path") or "")
+        if not path.startswith("/Game/") or ".." in path:
+            raise ValueError("world.save_as path must start with /Game/")
+        world = _world()
+        if world is None:
+            raise ValueError("no editor world")
+        saved = bool(unreal.EditorLoadingAndSavingUtils.save_map(world, path))
+        return {"saved": saved, "mapPath": path, "state": _state()}
+    if action == "render.start":
+        return _start_persistent_render(arguments)
+    if action == "render.status":
+        return _render_status()
+    if action == "assets.cleanup":
+        return _cleanup_mrq_assets()
     raise ValueError(f"unknown action: {action}")
 
 
@@ -413,8 +763,10 @@ class UEEngine:
     """Runs commands on the UE game thread and returns their results."""
 
     def __init__(self):
+        global _ENGINE
         if unreal is None:
             raise RuntimeError("unreal module unavailable")
+        _ENGINE = self
         self._queue = queue.Queue()
         self._tick_handle = unreal.register_slate_post_tick_callback(self._tick)
         self.started_at = time.time()

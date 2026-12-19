@@ -1,0 +1,27 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "0.2.0",
+  "FriendlyName": "AgentViewer UE Bridge (Native)",
+  "Description": "Native Editor module bootstrap for the AgentViewer UE tool service. Starts the shared Python bridge on editor startup with explicit module lifecycle.",
+  "Category": "Editor",
+  "CreatedBy": "agentViewer",
+  "CanContainContent": true,
+  "IsBetaVersion": true,
+  "Installed": false,
+  "EnabledByDefault": true,
+  "Modules": [
+    {
+      "Name": "AgentViewerUE",
+      "Type": "Editor",
+      "LoadingPhase": "PostEngineInit"
+    }
+  ],
+  "Plugins": [
+    {
+      "Name": "PythonScriptPlugin",
+      "Enabled": true,
+      "Optional": false
+    }
+  ]
+}

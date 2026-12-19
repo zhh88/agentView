@@ -1,0 +1,42 @@
+name: UE persistent smoke
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "agentviewer/persistent_ue.py"
+      - "agentviewer/backends/ue/bridge.py"
+      - "agentviewer/backends/ue_adapter.py"
+      - "agentviewer/apps.py"
+      - "ue_plugin/**"
+      - "ue_plugin_native/**"
+      - "tools/install_ue_plugin.py"
+      - "tools/ue_persistent_smoke.py"
+      - "server.py"
+      - ".github/workflows/ue-smoke.yml"
+
+jobs:
+  ue-smoke:
+    # Self-hosted Windows runner with Unreal Engine 5.4 installed and the
+    # repository variable AGENTVIEWER_UE_ENGINE pointing at the engine root.
+    runs-on: [self-hosted, windows, unreal]
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run persistent UE smoke
+        env:
+          AGENTVIEWER_UE_ENGINE: ${{ vars.AGENTVIEWER_UE_ENGINE }}
+        run: python tools/ue_persistent_smoke.py
+      - name: Upload smoke logs (best effort)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ue-persistent-smoke-logs
+          path: |
+            projects/export/ue_persistent_smoke*.log
+            ue_smoke/Saved/Logs/*.log
+          if-no-files-found: ignore
+          retention-days: 7

@@ -27,10 +27,21 @@
 - `agentviewer_publish`：把一次成功运行发布为作品（分享页 + 分享包）。
 - `agentviewer_douyin`：启动一键抖音分享包任务。
 - `agentviewer_works`：列出已发布作品。
+- `agentviewer_project_history` / `agentviewer_restore_project`：查看项目自动备份并回滚。
+
+## 审批与回滚
+
+- 保存项目、应用场景、恢复项目、启动渲染/抖音任务、危险的 `app_invoke` 动作
+  （`scene.clear` / `actor.delete` / `world.save` / `render.*`）会通过 DSH 原生审批
+  返回 `ask`；`config.requireApproval=false` 可关闭。
+- 每次项目覆盖写入前备份到 `projects/.history/<projectId>/`，保留最近 20 版；
+  `agentviewer_project_history` 列出，`agentviewer_restore_project` 恢复并生成新版本号。
+- UE 持久化桥的场景/角色操作包裹在 `ScopedEditorTransaction` 中，可在 UE 编辑器
+  中 Ctrl+Z 撤销。
 
 ## 边界
 
-- UE 桥当前负责场景编辑/状态/保存；PIE/MRQ 视频渲染仍由 agentViewer
-  异步渲染 worker 完成（会另起 UE 进程）。持久化渲染会在后续版本迁入 UE 插件。
+- UE 桥支持场景编辑/状态/保存，以及通过现有 `bridge.py` 在常驻编辑器内运行
+  PIE/MRQ 渲染（`render.start`）；桥离线时回退到批量 UE 渲染进程。
 - 剪映/CapCut 仅预留驱动协议，没有随包实现剪映桥。
 - 受应用实现约束：UE 插件只管理 `AV_` 前缀的 Actor，不删除用户 Actor。

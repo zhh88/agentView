@@ -87,6 +87,17 @@ const server = http.createServer((req, res) => {
     if (url.pathname === '/api/jobs') {
       return send({ ok: true, job: { id: 'job-new', status: 'running', phase: '准备中', kind: json.kind } });
     }
+    if (url.pathname === '/api/project/history') {
+      return send({
+        ok: true,
+        id: url.searchParams.get('id'),
+        currentVersion: 3,
+        backups: [{ backupId: 'v000002-20260101-000000-abcd.json', version: 2, createdAt: '2026-01-01T00:00:00' }],
+      });
+    }
+    if (url.pathname === '/api/project/restore') {
+      return send({ ok: true, id: json.id, version: 4, restoredFrom: json.backupId, project: { meta: { name: '恢复项目' } } });
+    }
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: false, error: 'not found' }));
   });
@@ -95,9 +106,14 @@ const server = http.createServer((req, res) => {
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port;
 const tools = new Map();
+const listeners = new Map();
 const ctx = {
   effect(fn) {
     fn();
+  },
+  on(event, handler) {
+    listeners.set(event, handler);
+    return () => {};
   },
   tools: {
     register(definition) {
@@ -121,6 +137,8 @@ for (const name of [
   'agentviewer_publish',
   'agentviewer_douyin',
   'agentviewer_works',
+  'agentviewer_project_history',
+  'agentviewer_restore_project',
 ]) {
   assert.ok(tools.has(name), `missing tool ${name}`);
   assert.equal(typeof tools.get(name).execute, 'function');
@@ -151,6 +169,29 @@ assert.equal(job.result.report.artifacts.frameCount, 120);
 
 const started = await tools.get('agentviewer_render').execute({ projectId: 'p1', duration: 3 }, {});
 assert.equal(started.jobId, 'job-new');
+
+const history = await tools.get('agentviewer_project_history').execute({ id: 'p1' }, {});
+assert.equal(history.backups[0].version, 2);
+const restored = await tools.get('agentviewer_restore_project').execute({ id: 'p1', backupId: history.backups[0].backupId }, {});
+assert.equal(restored.version, 4);
+assert.equal(restored.restoredFrom, history.backups[0].backupId);
+
+const preExecute = listeners.get('tools/pre-execute');
+assert.equal(typeof preExecute, 'function');
+const nextAllow = async () => ({ kind: 'allow' });
+const askApply = await preExecute({ name: 'agentviewer_apply_scene', arguments: { app: 'ue', projectId: 'p1' } }, nextAllow);
+assert.equal(askApply.kind, 'ask');
+assert.ok(askApply.reason.includes('AV_'));
+const askSave = await preExecute({ name: 'agentviewer_save_project', arguments: { project: { meta: { id: 'p1' } } } }, nextAllow);
+assert.equal(askSave.kind, 'ask');
+const askRender = await preExecute({ name: 'agentviewer_render', arguments: { projectId: 'p1' } }, nextAllow);
+assert.equal(askRender.kind, 'ask');
+const askClear = await preExecute({ name: 'agentviewer_app_invoke', arguments: { app: 'ue', action: 'scene.clear' } }, nextAllow);
+assert.equal(askClear.kind, 'ask');
+const allowSpawn = await preExecute({ name: 'agentviewer_app_invoke', arguments: { app: 'ue', action: 'actor.spawn' } }, nextAllow);
+assert.equal(allowSpawn.kind, 'allow');
+const allowApps = await preExecute({ name: 'agentviewer_apps', arguments: {} }, nextAllow);
+assert.equal(allowApps.kind, 'allow');
 
 const rendered = tools.get('agentviewer_apps').output.render({}, apps);
 assert.ok(rendered[0].text.includes('"ue"'));

@@ -267,30 +267,50 @@ agentViewer 服务（场景 IR / 项目 / 作品分享 / 应用驱动）
   安装：`python tools/install_ue_plugin.py --project <你的.uproject>`，打开 UE 后
   自动监听 `http://127.0.0.1:8765`；支持 `scene.apply`、`scene.clear`、
   `actor.spawn/set_transform/set_material/set_physics/delete`、`world.save`。
-  只操作 `AV_` 前缀 Actor，不会删除用户自己的 Actor。
+  只操作 `AV_` 前缀 Actor，不会删除用户自己的 Actor；场景写入使用编辑器事务，支持 Ctrl+Z。
+  `render.start/render.status` 在已打开编辑器内运行 PIE/MRQ（调用现有 bridge.py），
+  不再为渲染启动新 UE 进程；渲染前后会临时清理并恢复 `AV_` 场景。持久化桥离线时自动回退批量渲染。
+- **原生 C++ Editor 模块形态**：`ue_plugin_native/AgentViewerUE` 提供可选 C++ 模块
+  overlay（`--native` 安装）：`PostEngineInit` 时由 `FAgentViewerUEModule` 启动同一个
+  Python bridge，具备明确模块生命周期；需要 UE C++ 构建环境，构建项目的 Editor Target 即可。
+  Python/Content 形态仍是蓝图工程/快速安装的默认形态，两种形态共享协议与全部功能。
+- **MRQ 临时资产隔离/清理**：持久化 MRQ 使用独立的 `AVMRQ_<runId>` 临时地图和
+  `AVSeq_<runId>` 序列；已保存的当前地图在渲染后自动恢复，临时地图/序列自动删除，
+  每次 MRQ 启动前还会清理历史遗留的临时资产。未保存（Untitled）地图无法恢复原地图名，
+  渲染后会停留在临时地图（场景内容会恢复），建议持久化 MRQ 前先保存地图。
+- **UE 自动化冒烟**：`tools/ue_persistent_smoke.py` 会安装插件、启动无头 UE 与 agentViewer
+  测试服务，验证场景约束/灯光/绳、PIE/MRQ 持久化渲染、无额外 UE 进程、MRQ 地图/资产清理、
+  渲染中取消，并清理所有进程与测试项目。`workflow_dispatch` 工作流
+  `.github/workflows/ue-smoke.yml` 需要带 `self-hosted, windows, unreal` 标签且安装 UE 5.4 的
+  runner（设置仓库变量 `AGENTVIEWER_UE_ENGINE`）。本地执行：
+  `python tools/ue_persistent_smoke.py --ue-engine <UE根目录>`。
 - **通用驱动协议**：`GET /health`、`GET /capabilities`、`GET /state`、
   `POST /invoke {action, arguments}`；`apps.example.json` 可配置 UE、剪映等应用，
   `AGENTVIEWER_APPS_CONFIG` 指向实际配置文件。剪映/CapCut 目前是预留驱动，
   未来实现相同协议即可切换，不需要改 DSH 工具或场景 IR。
-- **DSH 插件**：`dsh-plugin/agentviewer-apps`，Host bundle 注册 12 个工具：
+- **DSH 插件**：`dsh-plugin/agentviewer-apps`，Host bundle 注册 14 个工具：
   `agentviewer_apps`、`agentviewer_generate_scene`、`agentviewer_get_project`、
   `agentviewer_save_project`、`agentviewer_apply_scene`、`agentviewer_app_state`、
   `agentviewer_app_invoke`、`agentviewer_render`、`agentviewer_job`、
-  `agentviewer_publish`、`agentviewer_douyin`、`agentviewer_works`。
+  `agentviewer_publish`、`agentviewer_douyin`、`agentviewer_works`、
+  `agentviewer_project_history`、`agentviewer_restore_project`。
   DSH Agent 负责意图理解与编排；场景生成默认 `planner=rules`（或模板），
   避免重复调用第二个 LLM。
+- **审批与回滚**：DSH 插件对保存/应用场景/恢复项目/渲染/抖音/危险 `app_invoke` 返回
+  `ask`（DSH 原生审批）；项目每次覆盖前自动备份最近 20 版（`projects/.history`），可列表/恢复；
+  UE 场景操作包在 `ScopedEditorTransaction` 中可撤销。`requireApproval:false` 可关闭审批。
 - 安装 bundle：DSH 插件管理器（Plugins > Add plugin）选择
   `dsh-plugin/agentviewer-apps` 目录；或使用 `plugin_manager install_bundle`。
   安装后在新会话里工具可用。
-- **当前边界**：UE 持久化插件负责场景编辑/状态/保存；PIE/MRQ 视频渲染仍由
-  agentViewer 异步渲染 worker 执行（会启动 UE 渲染进程）。持久化渲染（在已打开
-  编辑器中直接出片）是下一步迁移项。
+- **当前边界**：UE 桥渲染使用现有 `bridge.py` 的 PIE/MRQ 路径，持久化桥离线时仍会回退到
+  批量启动 UE；剪映/CapCut 仍为协议预留，未实现实际剪映桥。
 
 ## 文档
 
 - [架构总览](docs/ARCHITECTURE.md)
 - [当前状态与后续路线](docs/STATUS.md)
 - [应用驱动协议 / 扩展新应用](docs/APP-DRIVER.md)
+- [变更记录](CHANGELOG.md)
 - [IR 规范](docs/IR-SPEC.md)
 - [能力矩阵](docs/CAPABILITIES.md)
 - [适配器协议（产品级接口预留）](docs/ADAPTER-PROTOCOL.md)

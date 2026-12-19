@@ -54,8 +54,16 @@ agentViewer 端点：
 - `actor.set_physics`
 - `actor.delete`
 - `world.save`
+- `world.save_as`（保存当前关卡到 `/Game/...` 地图资产）
+- `assets.cleanup`（清理历史 `AVMRQ_*` / `AVSeq_*` 临时资产）
+- `render.start` / `render.status`（在常驻编辑器内执行 PIE/MRQ，不再启动新 UE 进程；
+  渲染前后临时清理/恢复 `AV_` 场景；见 `agentviewer/persistent_ue.py`）
 
-约束（摆锤关节/绳索）和 PIE/MRQ 视频渲染暂由 agentViewer 渲染 worker 处理。
+约束（摆锤关节/绳索）由渲染桥处理；持久化桥离线时，视频渲染仍回退到 agentViewer
+现有批量 UE 渲染 worker。
+
+持久化 MRQ 会创建 `AVMRQ_<runId>` 临时地图和 `AVSeq_<runId>` 序列，渲染后恢复原地图
+（若原地图已保存）并删除临时资产；未保存地图会停留在临时地图但场景会恢复。
 
 ## 扩展到剪映/CapCut 等应用
 
