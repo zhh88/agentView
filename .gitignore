@@ -3,6 +3,7 @@ __pycache__/
 *.log
 *.pyo
 .env
+apps.json
 projects/
 works/
 shares/

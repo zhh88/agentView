@@ -1,0 +1,22 @@
+{
+  "apps": [
+    {
+      "id": "ue",
+      "label": "Unreal Engine",
+      "kind": "unreal",
+      "description": "UE Editor persistent bridge; batch render fallback remains available.",
+      "url": "http://127.0.0.1:8765",
+      "enabled": true,
+      "tokenEnv": "AGENTVIEWER_UE_BRIDGE_TOKEN"
+    },
+    {
+      "id": "jianying",
+      "label": "剪映专业版",
+      "kind": "capcut",
+      "description": "Future editor driver using the same protocol: media.import / timeline.add_text / project.export.",
+      "url": "http://127.0.0.1:8766",
+      "enabled": false,
+      "tokenEnv": "AGENTVIEWER_CAPCUT_BRIDGE_TOKEN"
+    }
+  ]
+}

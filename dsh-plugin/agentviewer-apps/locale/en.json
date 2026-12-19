@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "agentViewer apps",
+    "description": "Connect DeepSeek Harness to agentViewer scene IR, works, and persistent application drivers such as Unreal Engine.",
+    "detail": "docs/DETAIL.md"
+  }
+}

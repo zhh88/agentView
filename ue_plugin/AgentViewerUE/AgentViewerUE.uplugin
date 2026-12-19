@@ -1,0 +1,20 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "0.1.0",
+  "FriendlyName": "AgentViewer UE Bridge",
+  "Description": "Persistent local tool service for agentViewer/DSH: applies scene IR to the open UE editor, exposes editor state and safe actor operations.",
+  "Category": "Editor",
+  "CreatedBy": "agentViewer",
+  "CanContainContent": true,
+  "IsBetaVersion": true,
+  "Installed": false,
+  "EnabledByDefault": true,
+  "Plugins": [
+    {
+      "Name": "PythonScriptPlugin",
+      "Enabled": true,
+      "Optional": false
+    }
+  ]
+}

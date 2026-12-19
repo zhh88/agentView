@@ -1096,9 +1096,14 @@ def _llm_generate(description: str, config: dict[str, Any]) -> dict[str, Any]:
     return project
 
 
-def generate_project(description: str, template: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+def generate_project(
+    description: str,
+    template: str | None = None,
+    planner: str = "auto",
+) -> tuple[dict[str, Any], dict[str, Any]]:
     description = (description or "").strip()
     template_name = str(template or "").strip().lower()
+    planner_name = str(planner or "auto").strip().lower()
     if template_name in ("domino", "stack", "track", "pendulum"):
         if not description:
             description = (
@@ -1116,7 +1121,7 @@ def generate_project(description: str, template: str | None = None) -> tuple[dic
     notes: list[str] = []
     project = None
     generator = "rules"
-    config = detect_llm()
+    config = detect_llm() if planner_name != "rules" else None
     if config:
         try:
             project = _llm_generate(description, config)
@@ -1126,6 +1131,8 @@ def generate_project(description: str, template: str | None = None) -> tuple[dic
             notes.append(f"LLM 解析失败，回退内置规则：{exc}")
     if project is None:
         project = _rules(description, notes)
+        if planner_name == "rules":
+            notes.append("planner=rules：跳过 LLM（由调用方 Agent 负责意图理解）")
     errors = [d for d in validate(project, Registry.load()) if d.get("severity") == "error"]
     if errors:
         raise GenerationError("生成的 IR 校验失败：" + errors[0].get("message", ""))

@@ -20,8 +20,12 @@ jobs:
       - name: Python unit tests
         run: python -m unittest discover -s tests -v
       - name: Python compile check
-        run: python -m compileall -q server.py agentviewer tools tests
+        run: python -m compileall -q server.py agentviewer tools tests ue_plugin
       - name: JavaScript syntax check
         run: node --check web/app.js
+      - name: DSH plugin checks
+        run: |
+          node --check dsh-plugin/agentviewer-apps/index.js
+          node dsh-plugin/agentviewer-apps/test/smoke.mjs
       - name: Environment preflight
         run: python tools/preflight.py

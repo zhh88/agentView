@@ -127,6 +127,8 @@ python tools/preflight.py --require-ue --require-ffmpeg
 - 常用变量：`AGENTVIEWER_UE_ENGINE`、`AGENTVIEWER_UE_PROJECT`、`AGENTVIEWER_UE_TIMEOUT`、
   `AGENTVIEWER_FFMPEG`、`AGENTVIEWER_LLM_API_KEY`、`AGENTVIEWER_LLM_BASE_URL`、
   `AGENTVIEWER_LLM_MODEL`、`AGENTVIEWER_OLLAMA_MODEL`、`AGENTVIEWER_KEEP_RUNS`。
+  持久化应用驱动相关：`AGENTVIEWER_UE_BRIDGE_PORT`、`AGENTVIEWER_UE_BRIDGE_URL`、
+  `AGENTVIEWER_UE_BRIDGE_TOKEN`、`AGENTVIEWER_APPS_CONFIG`、`AGENTVIEWER_CAPCUT_BRIDGE_URL`。
 - CI：`.github/workflows/ci.yml` 在 windows-latest 跑 Python 单测、compileall、
   `node --check web/app.js` 与 `python tools/preflight.py`（无 UE/ffmpeg 时只告警）。
 
@@ -244,10 +246,51 @@ $env:AGENTVIEWER_UE_SMOKE="1"; python -m unittest tests.test_ue_smoke -v   # 可
 - 可设置 `AGENTVIEWER_PUBLIC_URL`（或请求里的 `baseUrl`）作为作品页链接前缀，
   默认 `http://127.0.0.1:8777`。
 
+## DSH Agent + 持久化应用驱动（产品化架构）
+
+当前架构把“理解/编排、场景 IR、应用执行”拆成三层：
+
+```text
+DSH Agent（模型 + tools + 会话/审批）
+    │  agentviewer_* 工具（dsh-plugin/agentviewer-apps）
+    ▼
+agentViewer 服务（场景 IR / 项目 / 作品分享 / 应用驱动）
+    │  GET /api/apps + /api/apps/<id>/state|invoke|apply_scene
+    ▼
+持久化应用驱动（UE Editor 插件 / 未来的剪映等）
+    │  agentViewer 协议：/health /capabilities /state /invoke
+    ▼
+当前打开的 UE 关卡（AV_ 前缀 Actor）→ 场景编辑/状态/保存
+```
+
+- **UE 持久化插件**：`ue_plugin/AgentViewerUE`（Python/Content 编辑器插件）。
+  安装：`python tools/install_ue_plugin.py --project <你的.uproject>`，打开 UE 后
+  自动监听 `http://127.0.0.1:8765`；支持 `scene.apply`、`scene.clear`、
+  `actor.spawn/set_transform/set_material/set_physics/delete`、`world.save`。
+  只操作 `AV_` 前缀 Actor，不会删除用户自己的 Actor。
+- **通用驱动协议**：`GET /health`、`GET /capabilities`、`GET /state`、
+  `POST /invoke {action, arguments}`；`apps.example.json` 可配置 UE、剪映等应用，
+  `AGENTVIEWER_APPS_CONFIG` 指向实际配置文件。剪映/CapCut 目前是预留驱动，
+  未来实现相同协议即可切换，不需要改 DSH 工具或场景 IR。
+- **DSH 插件**：`dsh-plugin/agentviewer-apps`，Host bundle 注册 12 个工具：
+  `agentviewer_apps`、`agentviewer_generate_scene`、`agentviewer_get_project`、
+  `agentviewer_save_project`、`agentviewer_apply_scene`、`agentviewer_app_state`、
+  `agentviewer_app_invoke`、`agentviewer_render`、`agentviewer_job`、
+  `agentviewer_publish`、`agentviewer_douyin`、`agentviewer_works`。
+  DSH Agent 负责意图理解与编排；场景生成默认 `planner=rules`（或模板），
+  避免重复调用第二个 LLM。
+- 安装 bundle：DSH 插件管理器（Plugins > Add plugin）选择
+  `dsh-plugin/agentviewer-apps` 目录；或使用 `plugin_manager install_bundle`。
+  安装后在新会话里工具可用。
+- **当前边界**：UE 持久化插件负责场景编辑/状态/保存；PIE/MRQ 视频渲染仍由
+  agentViewer 异步渲染 worker 执行（会启动 UE 渲染进程）。持久化渲染（在已打开
+  编辑器中直接出片）是下一步迁移项。
+
 ## 文档
 
 - [架构总览](docs/ARCHITECTURE.md)
 - [当前状态与后续路线](docs/STATUS.md)
+- [应用驱动协议 / 扩展新应用](docs/APP-DRIVER.md)
 - [IR 规范](docs/IR-SPEC.md)
 - [能力矩阵](docs/CAPABILITIES.md)
 - [适配器协议（产品级接口预留）](docs/ADAPTER-PROTOCOL.md)

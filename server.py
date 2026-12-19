@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from agentviewer import __version__, douyin, works
+from agentviewer import __version__, apps as app_hub, douyin, works
 from agentviewer.env import load_dotenv
 from agentviewer.backends import ue_adapter
 from agentviewer.generator import GenerationError, generate_project, llm_status
@@ -195,7 +195,9 @@ def execute_workflow(body: dict, phase_cb=None, cancel_cb=None) -> dict:
         phase_cb("解析需求并生成场景（LLM/规则）")
     template = body.get("template")
     generated, info = generate_project(
-        description, template=template if template not in (None, "", "auto") else None
+        description,
+        template=template if template not in (None, "", "auto") else None,
+        planner=str(body.get("planner") or "auto"),
     )
     generated.setdefault("meta", {})["generatorInfo"] = info
     if body.get("lighting"):
@@ -616,6 +618,27 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/works":
             self._json(200, {"ok": True, "works": works.list_works(WORKS_DIR)})
             return
+        if path == "/api/apps":
+            app_list = app_hub.list_apps()
+            config = ue_adapter.UEConfig.from_env()
+            if config is not None:
+                available, reason = config.available()
+            else:
+                available, reason = False, "Unreal Engine not configured"
+            for entry in app_list:
+                if entry.get("id") == "ue":
+                    entry["batchRender"] = {"available": bool(available), "reason": reason}
+            self._json(200, {"ok": True, "apps": app_list})
+            return
+        app_state_match = re.match(r"^/api/apps/([a-z0-9_-]{1,32})/state$", path)
+        if app_state_match:
+            try:
+                state = app_hub.get_state(app_state_match.group(1))
+            except app_hub.AppError as exc:
+                self._json(exc.status, {"ok": False, "code": exc.code, "error": str(exc)})
+                return
+            self._json(200, {"ok": True, "app": app_state_match.group(1), "state": state})
+            return
         if path == "/api/work":
             work_id = (query.get("id") or [""])[0]
             manifest = works.get_work(work_id, WORKS_DIR)
@@ -882,6 +905,88 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
             return
+        app_action_match = re.match(r"^/api/apps/([a-z0-9_-]{1,32})/(invoke|apply_scene)$", parsed.path)
+        if app_action_match:
+            app_id, action_name = app_action_match.group(1), app_action_match.group(2)
+            if action_name == "invoke":
+                action = str(body.get("action") or "").strip()
+                arguments = body.get("arguments") if isinstance(body.get("arguments"), dict) else {}
+                try:
+                    result = app_hub.invoke(app_id, action, arguments)
+                except app_hub.AppError as exc:
+                    self._json(exc.status, {"ok": False, "code": exc.code, "error": str(exc)})
+                    return
+                self._json(200, {"ok": True, "app": app_id, "action": action, "result": result})
+                return
+            has_project_payload = isinstance(body.get("project"), dict)
+            project = body.get("project") if has_project_payload else None
+            project_id = str(body.get("projectId") or ((project or {}).get("meta") or {}).get("id") or "")
+            if project is None and project_id:
+                if not PROJECT_ID.match(project_id):
+                    self._error(400, "invalid project id")
+                    return
+                target = project_path(project_id)
+                if not target.is_file():
+                    self._error(404, f"project {project_id!r} not found")
+                    return
+                try:
+                    project = json.loads(target.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    self._error(500, f"cannot read project: {exc}")
+                    return
+            if not isinstance(project, dict):
+                self._error(400, "project or projectId is required")
+                return
+            project_id = str(project_id or ((project.get("meta") or {}).get("id") or ""))
+            if not PROJECT_ID.match(project_id):
+                self._error(400, "meta.id must match [A-Za-z0-9_-]{1,64}")
+                return
+            project.setdefault("meta", {})["id"] = project_id
+            diagnostics = validate(project, Registry.load())
+            errors = [item for item in diagnostics if item.get("severity") == "error"]
+            if errors:
+                self._json(400, {"ok": False, "error": "project has errors", "diagnostics": diagnostics})
+                return
+            save = bool(body.get("save", has_project_payload))
+            version = (project.get("meta") or {}).get("version")
+            if save:
+                target = project_path(project_id)
+                previous = 0
+                if target.is_file():
+                    try:
+                        previous = int((json.loads(target.read_text(encoding="utf-8")).get("meta") or {}).get("version") or 0)
+                    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                        previous = 0
+                project["meta"]["version"] = previous + 1
+                project["meta"]["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                target.write_text(json.dumps(project, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                version = project["meta"]["version"]
+            try:
+                result = app_hub.invoke(app_id, "scene.apply", {"project": project})
+            except app_hub.AppError as exc:
+                self._json(
+                    exc.status,
+                    {
+                        "ok": False,
+                        "code": exc.code,
+                        "error": str(exc),
+                        "projectId": project_id,
+                        "version": version,
+                    },
+                )
+                return
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "app": app_id,
+                    "projectId": project_id,
+                    "version": version,
+                    "diagnostics": diagnostics,
+                    "result": result,
+                },
+            )
+            return
         if parsed.path == "/api/jobs":
             kind = str(body.get("kind") or "")
             if kind not in ("workflow", "run", "douyin"):
@@ -929,7 +1034,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 template = body.get("template")
                 generated, info = generate_project(
-                    description, template=template if template not in (None, "", "auto") else None
+                    description,
+                    template=template if template not in (None, "", "auto") else None,
+                    planner=str(body.get("planner") or "auto"),
                 )
                 generated.setdefault("meta", {})["generatorInfo"] = info
                 stamp_project_version(generated)

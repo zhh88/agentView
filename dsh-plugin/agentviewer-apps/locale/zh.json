@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "agentViewer 应用驱动",
+    "description": "把 DeepSeek Harness 连接到 agentViewer：场景 IR、作品分享，以及 Unreal Engine 等持久化应用工具服务。",
+    "detail": "docs/DETAIL.md"
+  }
+}

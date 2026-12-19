@@ -13,6 +13,9 @@
   媒体 Range 传输、作品工程回载。
 - 抖音分享包：一键渲染/复用 9:16 竖屏、发布作品、自动生成成片（标题/需求字幕/片尾卡）、
   封面、发布文案（标题/正文/话题/口播）、作品页链接与 `douyin_share.zip`。
+- DSH/持久化应用：`dsh-plugin/agentviewer-apps`（12 个工具，DSH Host bundle）、
+  `ue_plugin/AgentViewerUE`（常驻 UE Editor HTTP 桥）、通用 `/api/apps` 驱动层与
+  `apps.json` 配置；剪映等应用通过同一协议扩展。
 - 工程化：`tools/preflight.py`、`.env.example`、`agentviewer/env.py`、GitHub Actions CI。
 
 ## 当前边界
